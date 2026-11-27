@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <title>Atelier éditorial · D-Day Omaha</title>
+    <link rel="stylesheet" href="/editor.css">
+    <script type="module" src="/editor.mjs"></script>
+  </head>
+  <body>
+    <a href="#workspace" class="skip">Aller au brouillon</a>
+    <header class="masthead">
+      <div class="heading">
+        <p class="kicker">D-Day Omaha · Audioguide</p>
+        <h1>Atelier éditorial</h1>
+      </div>
+      <div class="transfer">
+        <button type="button" id="import" disabled>Ouvrir un brouillon</button>
+        <input id="draft-file" type="file" accept=".json,application/json" hidden>
+        <button type="button" id="export" class="primary" disabled>Exporter le brouillon</button>
+      </div>
+    </header>
+    <div class="workspace" id="workspace">
+      <div class="workspace-summary">
+        <p id="summary">Chargement du catalogue local…</p>
+        <p id="status" role="status" aria-live="polite"></p>
+      </div>
+      <aside class="catalog" id="catalog" hidden aria-labelledby="catalog-title">
+        <div class="section-title">
+          <h2 id="catalog-title">Stations</h2>
+          <button type="button" id="add">Nouvelle station</button>
+        </div>
+        <label for="search">Rechercher une station</label>
+        <input id="search" type="search" placeholder="Numéro ou titre">
+        <div class="filters" aria-label="État des stations" role="group">
+          <button type="button" id="active-filter" aria-pressed="true">Actives</button>
+          <button type="button" id="archived-filter" aria-pressed="false">Archivées</button>
+        </div>
+        <ol id="stations" class="stations" role="list"></ol>
+        <p id="empty-list" class="muted" hidden>Aucune station ne correspond à la recherche.</p>
+      </aside>
+      <main id="editor" hidden aria-labelledby="station-heading">
+        <div class="section-title station-title">
+          <div>
+            <p class="kicker" id="station-number"></p>
+            <h2 id="station-heading" tabindex="-1"></h2>
+          </div>
+          <button type="button" id="archive"></button>
+        </div>
+        <div class="order">
+          <span id="order-label"></span>
+          <button type="button" id="up">Monter</button>
+          <button type="button" id="down">Descendre</button>
+        </div>
+        <form id="station-form" aria-labelledby="station-heading">
+          <div class="fields">
+            <label>Titre public<input name="title" required maxlength="180"></label>
+            <label>Secteur<input name="sector" maxlength="140"></label>
+            <label class="wide">Résumé de parcours<textarea name="subtitle" rows="2" maxlength="400"></textarea></label>
+            <label class="wide">Texte de la fiche<textarea name="description" rows="4" maxlength="4000"></textarea></label>
+          </div>
+          <p class="muted" id="reference-title" hidden>Titre anglais de référence · <span lang="en"></span></p>
+          <div class="form-actions">
+            <button type="submit" class="primary" id="save">Enregistrer la station</button>
+            <span class="muted" id="changes"></span>
+          </div>
+        </form>
+        <article class="preview" aria-labelledby="preview-heading">
+          <div>
+            <p class="kicker" id="preview-heading">Aperçu de la fiche</p>
+            <h3 id="preview-title"></h3>
+            <p class="muted" id="preview-sector"></p>
+            <p id="preview-description"></p>
+          </div>
+          <img id="preview-image" alt="" hidden>
+        </article>
+        <details class="media" id="media-panel">
+          <summary>Médias et crédits</summary>
+          <div class="media-grid">
+            <div>
+              <h3>Catalogue d’origine</h3>
+              <label for="audio-language">Langue de l’audio</label>
+              <select id="audio-language"></select>
+              <p id="audio-facts" class="muted"></p>
+              <audio id="audio-preview" controls preload="none" hidden></audio>
+              <ul id="credits"></ul>
+            </div>
+            <form id="media-form">
+              <h3>Proposer un fichier</h3>
+              <label>Usage<select id="media-kind"><option value="image">Photo de couverture</option><option value="audio">Audio de la langue sélectionnée</option></select></label>
+              <label>Fichier à examiner<input type="file" id="media-file" accept=".jpg,.jpeg,.png,.webp" required></label>
+              <label>Crédit du fichier<input id="media-credit" maxlength="400"></label>
+              <p class="muted">Le fichier reste sur cet appareil. Son nom, sa taille, son crédit et son empreinte figurent dans le brouillon.</p>
+              <button type="submit">Vérifier et joindre</button>
+            </form>
+          </div>
+          <ul class="proposed" id="proposed"></ul>
+        </details>
+      </main>
+      <main id="empty-editor" class="empty" hidden>
+        <h2>Choisissez une station</h2>
+        <p>Ouvrez une station de la liste ou créez une nouvelle fiche.</p>
+      </main>
+    </div>
+  </body>
+</html>

@@ -1,0 +1,337 @@
+import { addStation, createDraft, LANGUAGES, MAX_DRAFT_BYTES, moveStation, STATION_FIELDS, summarizeDraft, validateDraft } from './draft.mjs';
+import { inspectMedia } from './media.mjs';
+
+const $ = (id) => document.getElementById(id);
+const form = $('station-form');
+const fields = Object.keys(STATION_FIELDS);
+const languageNames = new Intl.DisplayNames('fr', { type: 'language' });
+const proposals = new Map();
+let catalog, baseline, draft, storageKey, selected;
+let archived = false;
+
+function status(message, error = false) {
+  $('status').textContent = message;
+  $('status').toggleAttribute('data-error', error);
+}
+
+function currentStation() {
+  return draft.stations.find(({ id }) => id === selected);
+}
+
+function hasUnsavedEdits() {
+  const station = currentStation();
+  return station && fields.some((key) => form.elements.namedItem(key).value !== station[key]);
+}
+
+function canLeave() {
+  return !hasUnsavedEdits() || window.confirm('Quitter les modifications non enregistrées de cette station ?');
+}
+
+function updateDraft(next, message) {
+  draft = validateDraft(next, catalog);
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(draft));
+    status(message);
+  } catch {
+    status(`${message} Stockage local indisponible. Exportez le fichier pour le conserver.`, true);
+  }
+  render();
+}
+
+function changeDraft(change, message) {
+  try {
+    const next = structuredClone(draft);
+    change(next);
+    updateDraft(next, message);
+  } catch (error) { status(error.message, true); }
+}
+
+function render() {
+  const changes = summarizeDraft(draft, catalog);
+  const activeCount = draft.stations.length - changes.archived.length;
+  $('summary').textContent = `${activeCount} actives · ${changes.archived.length} archivées · ${changes.created.length} nouvelles · ${changes.edited.length} modifiées · ${changes.mediaCount} média(s) proposé(s)${changes.reordered ? ' · ordre modifié' : ''}. Brouillon local.`;
+  renderList();
+  const station = currentStation();
+  $('editor').hidden = !station;
+  $('empty-editor').hidden = Boolean(station);
+  if (!station) return;
+  const original = baseline.get(selected);
+  const active = draft.stations.filter((item) => !item.archived);
+  const index = active.findIndex(({ id }) => id === selected);
+  $('station-number').textContent = `Station ${selected}${!original ? ' · nouvelle' : ''}`;
+  $('station-heading').textContent = station.title;
+  $('archive').textContent = station.archived ? 'Restaurer' : 'Archiver';
+  $('order-label').textContent = station.archived ? 'Station archivée dans le brouillon' : `Position ${index + 1} sur ${active.length}`;
+  $('up').disabled = index <= 0;
+  $('down').disabled = index < 0 || index >= active.length - 1;
+  $('reference-title').hidden = !original?.englishTitle;
+  $('reference-title').querySelector('span').textContent = original?.englishTitle ?? '';
+  for (const key of fields) {
+    const input = form.elements.namedItem(key);
+    input.value = station[key];
+    input.disabled = station.archived;
+  }
+  $('media-form').hidden = station.archived;
+  $('save').disabled = true;
+  $('changes').textContent = '';
+  renderPreview();
+  renderMedia();
+}
+
+function renderList() {
+  const normalize = (value) => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+  const search = normalize($('search').value.trim());
+  const items = draft.stations.filter((station) => station.archived === archived &&
+    normalize(`${station.id} ${station.title} ${station.sector}`).includes(search));
+  const archivedCount = draft.stations.filter((station) => station.archived).length;
+  $('active-filter').textContent = `Actives (${draft.stations.length - archivedCount})`;
+  $('archived-filter').textContent = `Archivées (${archivedCount})`;
+  $('active-filter').setAttribute('aria-pressed', String(!archived));
+  $('archived-filter').setAttribute('aria-pressed', String(archived));
+  const rows = items.map((station) => {
+    const item = document.createElement('li');
+    const button = document.createElement('button');
+    const id = document.createElement('span');
+    const title = document.createElement('span');
+    id.textContent = station.id;
+    id.className = 'index';
+    const prefix = `${station.id}. `;
+    title.textContent = station.title.startsWith(prefix) ? station.title.slice(prefix.length) : station.title;
+    button.type = 'button';
+    button.dataset.station = station.id;
+    if (station.id === selected) button.setAttribute('aria-current', 'true');
+    button.append(id, title);
+    item.append(button);
+    return item;
+  });
+  $('stations').replaceChildren(...rows);
+  $('empty-list').hidden = items.length > 0;
+}
+
+const proposalKey = (id, { kind, language, sha256 }) => `${id}:${kind}:${language}:${sha256}`;
+const proposalUrl = (id, proposal) => proposal && proposals.get(proposalKey(id, proposal));
+
+function renderPreview() {
+  const original = baseline.get(selected);
+  const image = currentStation().media.find(({ kind }) => kind === 'image');
+  const source = proposalUrl(selected, image) ?? original?.imageUrl;
+  $('preview-title').textContent = form.elements.title.value.trim() || 'Titre à renseigner';
+  $('preview-sector').textContent = form.elements.sector.value;
+  $('preview-description').textContent = form.elements.description.value || form.elements.subtitle.value;
+  const element = $('preview-image');
+  if (source && element.getAttribute('src') !== source) element.src = source;
+  if (!source) element.removeAttribute('src');
+  element.hidden = !source;
+}
+
+function renderMedia() {
+  const station = currentStation();
+  const original = baseline.get(selected);
+  const language = $('audio-language').value;
+  const resource = original?.audio.find((track) => track.language === language);
+  const proposedAudio = station.media.find((item) => item.kind === 'audio' && item.language === language);
+  const candidate = proposalUrl(selected, proposedAudio);
+  const source = candidate ?? (resource?.status !== 'unavailable' ? resource?.url : '');
+  const kilobytes = (bytes) => `${Math.round(bytes / 1024).toLocaleString('fr')} Kio`;
+  $('audio-facts').textContent = candidate ? `Aperçu de la proposition · ${proposedAudio.name}` :
+    !source ? 'Aucun enregistrement pour cette langue.' :
+      `Catalogue · ${resource.status === 'ready' ? 'disponible' : 'à confirmer'} · ${kilobytes(resource.bytes)}`;
+  const audio = $('audio-preview');
+  if (source && audio.getAttribute('src') !== source) audio.src = source;
+  if (!source && audio.hasAttribute('src')) { audio.removeAttribute('src'); audio.load(); }
+  audio.hidden = !source;
+  const item = (content) => {
+    const node = document.createElement('li');
+    node.textContent = content;
+    return node;
+  };
+  $('credits').replaceChildren(...(original?.photos ?? []).map(({ caption, source }) => item([caption, source].filter(Boolean).join(' · '))));
+  $('proposed').replaceChildren(...station.media.map((proposal, index) => {
+    const { kind, language, name, credit, bytes, sha256 } = proposal;
+    const category = kind === 'image' ? 'Couverture' : `Audio ${language.toUpperCase()}`;
+    const node = item(`${category} · ${name} · ${kilobytes(bytes)}${credit ? ` · ${credit}` : ''} · SHA-256 ${sha256}`);
+    if (!proposalUrl(selected, proposal)) node.append(' · Fichier à sélectionner de nouveau pour l’aperçu.');
+    if (!station.archived) {
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = 'Retirer';
+      remove.setAttribute('aria-label', `Retirer la proposition ${category}`);
+      remove.addEventListener('click', () => {
+        if (hasUnsavedEdits()) {
+          status('Enregistrez d’abord les modifications de la station.', true);
+          return;
+        }
+        removeProposalUrl(selected, proposal);
+        changeDraft((next) => next.stations.find(({ id }) => id === selected).media.splice(index, 1), 'Proposition retirée du brouillon.');
+        $('media-kind').focus();
+      });
+      node.append(remove);
+    }
+    return node;
+  }));
+}
+
+function removeProposalUrl(id, proposal) {
+  const key = proposalKey(id, proposal);
+  if (!proposals.has(key)) return;
+  URL.revokeObjectURL(proposals.get(key));
+  proposals.delete(key);
+}
+
+window.addEventListener('beforeunload', (event) => {
+  if (draft && hasUnsavedEdits()) event.preventDefault();
+});
+
+function selectStation(id) {
+  if (selected === id || !canLeave()) return;
+  selected = id;
+  $('media-form').reset();
+  syncMediaInput();
+  render();
+  $('station-heading').focus();
+}
+
+function syncMediaInput() {
+  const image = $('media-kind').value === 'image';
+  $('media-credit').required = image;
+  $('media-file').accept = image ? '.jpg,.jpeg,.png,.webp' : '.mp3,audio/mpeg';
+}
+
+$('search').addEventListener('input', renderList);
+$('stations').addEventListener('click', (event) => {
+  const button = event.target.closest('[data-station]');
+  if (button) selectStation(button.dataset.station);
+});
+for (const [id, value] of [['active-filter', false], ['archived-filter', true]]) {
+  $(id).addEventListener('click', () => { archived = value; renderList(); });
+}
+$('add').addEventListener('click', () => {
+  if (!canLeave()) return;
+  changeDraft((next) => {
+    selected = addStation(next);
+    archived = false;
+    $('search').value = '';
+  }, 'Nouvelle station ajoutée au brouillon.');
+  form.elements.title.focus();
+});
+form.addEventListener('input', () => {
+  $('save').disabled = !hasUnsavedEdits();
+  $('changes').textContent = $('save').disabled ? '' : 'Modifications à enregistrer';
+  renderPreview();
+});
+form.addEventListener('submit', (event) => {
+  event.preventDefault();
+  changeDraft((next) => {
+    const station = next.stations.find(({ id }) => id === selected);
+    for (const key of fields) station[key] = form.elements.namedItem(key).value;
+  }, 'Station enregistrée dans le brouillon.');
+  if ($('save').disabled) $('station-heading').focus();
+});
+$('archive').addEventListener('click', () => {
+  if (!canLeave()) return;
+  archived = !currentStation().archived;
+  changeDraft((next) => { next.stations.find(({ id }) => id === selected).archived = archived; },
+    archived ? 'Station archivée. Son identifiant est conservé.' : 'Station restaurée dans le brouillon.');
+});
+for (const [id, offset] of [['up', -1], ['down', 1]]) {
+  $(id).addEventListener('click', () => {
+    if (!canLeave()) return;
+    changeDraft((next) => moveStation(next, selected, offset), 'Ordre enregistré dans le brouillon.');
+    if ($(id).disabled) $('station-heading').focus();
+  });
+}
+$('audio-language').addEventListener('change', renderMedia);
+$('media-kind').addEventListener('change', syncMediaInput);
+$('media-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (hasUnsavedEdits()) {
+    status('Enregistrez d’abord les modifications de la station.', true);
+    return;
+  }
+  const id = selected;
+  const kind = $('media-kind').value;
+  const language = kind === 'audio' ? $('audio-language').value : null;
+  const credit = $('media-credit').value.trim();
+  const file = $('media-file').files[0];
+  const submit = event.submitter;
+  submit.disabled = true;
+  try {
+    status('Vérification du fichier…');
+    const media = await inspectMedia(file, kind);
+    const next = structuredClone(draft);
+    const station = next.stations.find((item) => item.id === id);
+    if (!station || station.archived || id !== selected || $('media-file').files[0] !== file || hasUnsavedEdits()) {
+      throw new Error('La station a changé pendant la vérification. Sélectionnez de nouveau le fichier.');
+    }
+    const previous = station.media.find((item) => item.kind === kind && item.language === language);
+    station.media = station.media.filter((item) => item !== previous);
+    const proposal = { ...media, kind, language, credit };
+    station.media.push(proposal);
+    const validated = validateDraft(next, catalog);
+    if (previous && previous.sha256 !== media.sha256) removeProposalUrl(id, previous);
+    if (!proposalUrl(id, proposal)) proposals.set(proposalKey(id, proposal), URL.createObjectURL(file.slice(0, file.size, media.mime)));
+    updateDraft(validated, 'Proposition jointe au brouillon. L’original reste disponible.');
+    $('media-form').reset();
+    syncMediaInput();
+  } catch (error) { status(error.message, true); }
+  finally { submit.disabled = false; }
+});
+
+$('import').addEventListener('click', () => $('draft-file').click());
+$('draft-file').addEventListener('change', async (event) => {
+  const file = event.currentTarget.files[0];
+  event.currentTarget.value = '';
+  if (!file || !canLeave()) return;
+  try {
+    if (file.size > MAX_DRAFT_BYTES) throw new Error('Le fichier de brouillon dépasse 1 Mio.');
+    const next = validateDraft(JSON.parse(await file.text()), catalog);
+    if (JSON.stringify(draft) !== JSON.stringify(createDraft(catalog)) &&
+        !window.confirm('Ouvrir ce fichier remplacera le brouillon de cet atelier. Continuer ?')) return;
+    for (const link of proposals.values()) URL.revokeObjectURL(link);
+    proposals.clear();
+    selected = next.stations.find((station) => !station.archived)?.id;
+    archived = false;
+    $('search').value = '';
+    $('media-form').reset();
+    syncMediaInput();
+    updateDraft(next, 'Brouillon ouvert et validé.');
+  } catch (error) { status(`Impossible d’ouvrir le brouillon. ${error.message}`, true); }
+});
+$('export').addEventListener('click', () => {
+  try {
+    if (hasUnsavedEdits()) throw new Error('Enregistrez la station avant d’exporter le brouillon.');
+    const content = JSON.stringify(validateDraft(draft, catalog), null, 2);
+    const blob = new Blob([content], { type: 'application/json' });
+    if (blob.size > MAX_DRAFT_BYTES) throw new Error('Le brouillon dépasse 1 Mio.');
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'd-day-omaha-brouillon.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    status('Brouillon exporté. Transmettez les fichiers médias proposés séparément pour revue.');
+  } catch (error) { status(error.message, true); }
+});
+
+try {
+  const response = await fetch('/catalog.json');
+  if (!response.ok) throw new Error('Le catalogue du projet est indisponible.');
+  catalog = await response.json();
+  baseline = new Map(catalog.stations.map((station) => [station.id, station]));
+  storageKey = `dday-editorial-v1:${catalog.revision}`;
+  draft = createDraft(catalog);
+  try {
+    const saved = localStorage.getItem(storageKey);
+    if (saved) draft = validateDraft(JSON.parse(saved), catalog);
+  } catch { status('Le brouillon local n’a pas pu être relu. Vous pouvez ouvrir un fichier exporté.', true); }
+  selected = draft.stations.find((station) => !station.archived)?.id;
+  $('audio-language').replaceChildren(...LANGUAGES.map((id) => new Option(languageNames.of(id), id)));
+  $('catalog').hidden = false;
+  $('import').disabled = false;
+  $('export').disabled = false;
+  syncMediaInput();
+  render();
+} catch (error) {
+  $('summary').textContent = 'Atelier indisponible';
+  status(error.message, true);
+}
