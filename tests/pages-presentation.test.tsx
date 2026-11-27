@@ -6,6 +6,7 @@ import { STOPS } from '../src/data/stops';
 import { StopDetailPage } from '../src/pages/StopDetailPage';
 import { ParcoursPage, matchesStopSearch } from '../src/pages/ParcoursPage';
 import { StopCard } from '../src/components/StopCard';
+import { PWAInstallAction } from '../src/components/PWAInstallAction';
 import { WelcomePage } from '../src/pages/WelcomePage';
 import { visitorStore } from '../src/visit/visitorStore';
 import { getMediaResource } from '../src/data/mediaCatalog';
@@ -13,7 +14,7 @@ import { formatTime } from '../src/audio/formatTime';
 import { PlayerPage } from '../src/pages/PlayerPage';
 import { loadTranscript } from '../src/data/loadTranscript';
 import { audioPlayer } from '../src/audio/audioStore';
-import { LANGUAGES } from '../src/i18n/translations';
+import { LANGUAGES, t } from '../src/i18n/translations';
 import { experienceText } from '../src/i18n/experienceLabels';
 import { LanguageSelector } from '../src/components/LanguageSelector';
 import { PhotoViewer } from '../src/components/PhotoViewer';
@@ -43,7 +44,28 @@ test('the app exposes a translated skip link before the header with a focusable 
   const link = html.indexOf('href="#main-content"');
   assert.ok(link >= 0 && link < html.indexOf('<header'));
   assert.match(html, /<main id="main-content" tabindex="-1"/i);
+  const header = html.match(/<header\b[^>]*>(.*?)<\/header>/)?.[1];
+  assert.ok(header);
+  assert.equal((header.match(/<button\b/g) ?? []).length, 3);
+  assert.doesNotMatch(header, /museum-profile-symbol|museum-install-button|museum-install-action/);
   for (const {code} of LANGUAGES) assert.ok(experienceText('skipToContent', code).trim());
+});
+
+test('the home installation action is translated and displayed only for a usable path', () => {
+  const installation = { isInstalled: false, isInstallable: false, isIOS: false, install: async () => true };
+  for (const { code } of LANGUAGES) {
+    const render = (state: Partial<typeof installation> = {}) => renderToStaticMarkup(
+      <PWAInstallAction installation={{ ...installation, ...state }} language={code} onOpenGuide={noop} />,
+    );
+    assert.equal(render(), '');
+    assert.equal(render({ isInstalled: true, isInstallable: true, isIOS: true }), '');
+    const prompt = render({ isInstallable: true });
+    assert.ok(prompt.includes(escapeText(t('pwa_install_btn', code))), code);
+    assert.doesNotMatch(prompt, /aria-haspopup=/);
+    const guide = render({ isIOS: true });
+    assert.ok(guide.includes(escapeText(t('pwa_install_btn', code))), code);
+    assert.match(guide, /aria-haspopup="dialog"/);
+  }
 });
 
 test('the current navigation button uses its visible name for assistive controls', () => {

@@ -3,6 +3,7 @@ import { Header } from './components/Header';
 import { BottomNav, ActiveTab } from './components/BottomNav';
 import { PersistentPlayerBar } from './components/PersistentPlayerBar';
 import { PWAInstallPrompt } from './components/PWAInstallPrompt';
+import { PWAInstallAction } from './components/PWAInstallAction';
 import { WelcomePage } from './pages/WelcomePage';
 import { ParcoursPage } from './pages/ParcoursPage';
 import { StopDetailPage } from './pages/StopDetailPage';
@@ -146,7 +147,7 @@ export default function App() {
         event.preventDefault();
         main.focus();
       }}>{x('skipToContent', language)}</a>
-      <Header title={titles[activeTab]} installation={installation} onGoHome={goHome} onOpenInstallGuide={() => setIsInstallModalOpen(true)} />
+      <Header title={titles[activeTab]} onGoHome={goHome} />
       <main id="main-content" tabIndex={-1} aria-label={titles[activeTab]} className="app-main flex-1 relative w-full px-4 max-w-3xl mx-auto" data-view={activeTab} style={{ paddingTop: 'calc(var(--museum-header-height, 81px) + 1rem)', paddingBottom: 'calc(var(--museum-nav-height, 81px) + var(--museum-mini-player-height, 0px) + 1.5rem)' }}>
         <div role="status">{updateWaiting && <p className="offline-notice">{x('pwaUpdateWaiting', language)}</p>}</div>
         {activeTab === 'accueil' && <div className="space-y-5">
@@ -156,6 +157,7 @@ export default function App() {
             if (url.searchParams.has('hl')) { url.searchParams.set('hl', lang); history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`); }
           }} onResumeVisit={resumeLabel ? resume : undefined} resumeLabel={resumeLabel} />
           <OfflineManager language={language} />
+          <PWAInstallAction installation={installation} language={language} onOpenGuide={() => setIsInstallModalOpen(true)} />
           <PracticalHelp language={language} />
         </div>}
         {activeTab === 'parcours' && <ParcoursPage onSelectStopDetail={(id) => go('arret', id)} onOpenPlayer={() => go('lecteur')} currentLang={language} />}

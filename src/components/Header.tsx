@@ -1,22 +1,17 @@
 import React from 'react';
-import { Contrast, Download, Moon, Sun, Type, UserRound } from 'lucide-react';
+import { Contrast, Moon, Sun, Type } from 'lucide-react';
 import { t } from '../i18n/translations';
 import { visualLabel } from '../i18n/visualLabels';
 import { audioPlayer } from '../audio/audioStore';
-import type { PWAInstallation } from '../hooks/usePWAInstall';
 import { useInterfacePreferences } from '../hooks/useInterfacePreferences';
 import { BrandLogo } from './BrandLogo';
 
 interface HeaderProps {
   title: string;
-  installation: PWAInstallation;
-  onOpenSettings?: () => void;
-  onOpenInstallGuide?: () => void;
   onGoHome?: () => void;
-  onOpenProfile?: () => void;
 }
 
-export const Header: React.FC<HeaderProps> = ({ title, installation, onOpenInstallGuide, onGoHome, onOpenProfile }) => {
+export const Header: React.FC<HeaderProps> = ({ title, onGoHome }) => {
   const { preferences, toggle } = useInterfacePreferences();
   const isHighContrast = preferences.highContrast;
   const isLargeText = preferences.largeText;
@@ -29,7 +24,6 @@ export const Header: React.FC<HeaderProps> = ({ title, installation, onOpenInsta
     }
     return document.documentElement.classList.contains('light-mode');
   });
-  const { isInstallable, isInstalled, isIOS, install } = installation;
   const currentLang = audioPlayer.getState().language;
 
   React.useEffect(() => {
@@ -80,20 +74,6 @@ export const Header: React.FC<HeaderProps> = ({ title, installation, onOpenInsta
           <button type="button" onClick={() => toggle('largeText')} className="museum-icon-button" aria-label={t('font_size', currentLang)} title={t('font_size', currentLang)} aria-pressed={isLargeText}>
             <Type size={21} aria-hidden="true" />
           </button>
-          {!isInstalled && (isInstallable || isIOS) ? (
-            <button type="button" className="museum-icon-button museum-install-button" title={t('pwa_install_btn', currentLang)} aria-label={t('pwa_install_btn', currentLang)} onClick={() => {
-              if (isInstallable) void install();
-              else onOpenInstallGuide?.();
-            }}>
-              <Download size={21} aria-hidden="true" />
-            </button>
-          ) : onOpenProfile ? (
-            <button type="button" className="museum-icon-button" aria-label={visualLabel(currentLang, 'profile')} onClick={onOpenProfile}>
-              <UserRound size={21} aria-hidden="true" />
-            </button>
-          ) : (
-            <span className="museum-profile-symbol" role="img" aria-label={visualLabel(currentLang, 'profile')}><UserRound size={20} aria-hidden="true" /></span>
-          )}
         </div>
       </div>
     </header>
