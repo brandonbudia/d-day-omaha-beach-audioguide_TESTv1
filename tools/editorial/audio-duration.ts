@@ -1,16 +1,81 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtemp, open, readFile, rmdir, statfs, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { promisify } from 'node:util';
 
 const execute = promisify(execFile);
 const maxInputBytes = 30 * 1024 ** 2;
 const pcmBytesPerSecond = 16_000 * 2;
+const decoderTimeoutMs = 120_000;
+const ffmpegDiagnosticLimit = 64 * 1024;
 const rates = [44100, 48000, 32000];
 const bitratesMpeg1 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
 const bitratesOther = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
+
+type FfmpegProcess = Pick<ChildProcessWithoutNullStreams, 'stdin' | 'stdout' | 'stderr' | 'kill'> & {
+  once(event: 'error', listener: (error: Error) => void): void;
+  once(event: 'close', listener: (code: number | null, signal: NodeJS.Signals | null) => void): void;
+};
+type LaunchFfmpeg = (executable: string, args: string[], options: { shell: false; stdio: 'pipe'; env: NodeJS.ProcessEnv }) => FfmpegProcess;
+
+/** Read only the PCM byte count. FFmpeg receives bytes on stdin, with no file or network input protocol. */
+export async function decodeMp3WithFfmpeg(input: Buffer, maxPcmSeconds: number, {
+  executable = process.env.DDAY_EDITORIAL_FFMPEG_PATH ?? '/usr/bin/ffmpeg', launch = spawn, timeoutMs = decoderTimeoutMs,
+}: { executable?: string; launch?: LaunchFfmpeg; timeoutMs?: number } = {}) {
+  if (!posix.isAbsolute(executable) || executable.includes('\0')) {
+    throw new Error('Le chemin FFmpeg doit être un chemin absolu sur l’hôte Linux.');
+  }
+  if (!input.byteLength || input.byteLength > maxInputBytes) throw new Error('Le MP3 est vide ou dépasse 30 Mio.');
+  const maxPcmBytes = Math.ceil(maxPcmSeconds * (pcmBytesPerSecond / 2)) * 2;
+  if (!Number.isSafeInteger(maxPcmBytes) || maxPcmBytes <= 0) throw new Error('Le budget PCM du décodage est invalide.');
+
+  const args = [
+    '-nostdin', '-hide_banner', '-nostats', '-loglevel', 'error', '-xerror', '-max_alloc', String(64 * 1024 ** 2),
+    '-protocol_whitelist', 'pipe', '-f', 'mp3', '-i', 'pipe:0',
+    '-map', '0:a:0', '-c:a', 'pcm_s16le', '-ar', '16000', '-ac', '1', '-f', 's16le', 'pipe:1',
+  ];
+
+  return new Promise<number>((resolve, reject) => {
+    const child = launch(executable, args, { shell: false, stdio: 'pipe', env: { LC_ALL: 'C' } });
+    let pcmBytes = 0;
+    let diagnosticBytes = 0;
+    let settled = false;
+    const fail = (message: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.stdin.destroy();
+      child.kill('SIGKILL');
+      reject(new Error(message));
+    };
+    const timer = setTimeout(() => fail('Le décodage indépendant FFmpeg a dépassé le délai autorisé.'), timeoutMs);
+    child.once('error', () => fail('Le décodeur FFmpeg n’est pas disponible sur cet hôte.'));
+    child.stdin.once('error', () => fail('FFmpeg a interrompu la lecture des octets MP3.'));
+    child.stdout.once('error', () => fail('La sortie PCM de FFmpeg a été interrompue.'));
+    child.stderr.once('error', () => fail('Les diagnostics de FFmpeg n’ont pas pu être lus.'));
+    child.stdout.on('data', (chunk: Buffer) => {
+      pcmBytes += chunk.byteLength;
+      if (pcmBytes > maxPcmBytes) fail('La sortie PCM de FFmpeg dépasse le budget de durée encodée.');
+    });
+    child.stderr.on('data', (chunk: Buffer) => {
+      diagnosticBytes += chunk.byteLength;
+      if (diagnosticBytes > ffmpegDiagnosticLimit) fail('FFmpeg a dépassé la limite de diagnostics du décodage.');
+    });
+    child.once('close', (code) => {
+      if (settled) return;
+      if (code !== 0 || diagnosticBytes || !pcmBytes || pcmBytes % 2 !== 0) {
+        fail('FFmpeg n’a pas produit une sortie PCM complète et valide.');
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      resolve(pcmBytes / pcmBytesPerSecond);
+    });
+    child.stdin.end(input);
+  });
+}
 
 function mp3FrameOffset(file: Buffer) {
   if (file.toString('ascii', 0, 3) !== 'ID3') return 0;
@@ -99,7 +164,7 @@ async function decodeOnWindows(file: Buffer, encodedSeconds: number) {
     const executable = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
     try {
       await execute(executable, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
-        timeout: 120_000, windowsHide: true, maxBuffer: 64 * 1024,
+        timeout: decoderTimeoutMs, windowsHide: true, maxBuffer: 64 * 1024,
         env: { ...process.env, DDAY_AUDIO_INSPECTION_INPUT: source, DDAY_AUDIO_INSPECTION_OUTPUT: decoded },
       });
     } catch (error) {
@@ -116,9 +181,12 @@ async function decodeOnWindows(file: Buffer, encodedSeconds: number) {
 export async function inspectEditorialMp3(input: Uint8Array) {
   const { encodedDurationSeconds, frameSeconds } = inspectEncodedMp3(input);
   const bytes = Buffer.from(input);
-  const durationSeconds = await decodeOnWindows(bytes, encodedDurationSeconds);
   // Encoded frames can include a header and encoder delay/padding removed during decoding.
-  if (Math.abs(durationSeconds - encodedDurationSeconds) > Math.max(0.15, 4 * frameSeconds)) {
+  const tolerance = Math.max(0.15, 4 * frameSeconds);
+  const durationSeconds = process.platform === 'linux'
+    ? await decodeMp3WithFfmpeg(bytes, encodedDurationSeconds + tolerance)
+    : await decodeOnWindows(bytes, encodedDurationSeconds);
+  if (Math.abs(durationSeconds - encodedDurationSeconds) > tolerance) {
     throw new Error('La durée décodée est incohérente avec les trames du MP3.');
   }
   return { bytes: bytes.byteLength, sha256: createHash('sha256').update(bytes).digest('hex'), durationSeconds };
