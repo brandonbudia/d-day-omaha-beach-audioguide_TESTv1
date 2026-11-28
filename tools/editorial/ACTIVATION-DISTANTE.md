@@ -25,7 +25,7 @@ Attribuer `editor` aux personnes qui préparent les brouillons et `administrator
 
 ## 3. Configurer et démarrer le serveur
 
-Copier [l’exemple de configuration](.env.editorial.example) dans un fichier privé hors du dépôt, ou saisir les mêmes variables dans le gestionnaire de secrets de l’hôte. Renseigner l’URL Supabase, la clé publiable et la clé secrète de service dans leurs variables respectives. Réserver la clé secrète au serveur. Renseigner les origines HTTPS exactes sans chemin ni barre finale. Définir `DDAY_EDITORIAL_PREVIEW_ORIGIN` pour activer l’aperçu séparé. Le fichier privé et les clés restent hors des archives de code, des journaux et des échanges de support.
+Copier [l’exemple de configuration](.env.editorial.example) dans un fichier privé hors du dépôt, ou saisir les mêmes variables dans le gestionnaire de secrets de l’hôte. Renseigner l’URL Supabase, la clé publiable et la clé secrète de service dans leurs variables respectives. Réserver la clé secrète au serveur. Renseigner les origines HTTPS exactes sans chemin ni barre finale. Définir `DDAY_EDITORIAL_PREVIEW_ORIGIN` pour activer l’aperçu séparé et `DDAY_EDITORIAL_VISITOR_ORIGIN` pour permettre le retour à l’audioguide depuis la page Connexion et à la déconnexion. Le fichier privé et les clés restent hors des archives de code, des journaux et des échanges de support.
 
 Depuis la racine de TESTv1, lancer le processus avec le chemin absolu du dossier dédié. Avec les variables déjà injectées par l’hébergeur, retirer l’option `--env-file` de la commande.
 
@@ -34,6 +34,8 @@ node --env-file="<fichier-prive-hors-du-depot>" --import tsx tools/editorial/ser
 ```
 
 Ouvrir `/connexion` sur l’origine de l’atelier. Vérifier la réception du code, le rejet d’un code incorrect ou expiré et la connexion des deux rôles. Tester ensuite avec deux sessions autorisées qu’un brouillon périmé déclenche un conflit au lieu d’écraser une édition plus récente. `GET /api/studio` donne l’état de l’espace et de la session, et `PUT /api/draft` exige la révision du brouillon. Le serveur détermine l’espace avant d’accéder aux données.
+
+Régler l’hébergeur pour démarrer et redémarrer automatiquement le service `--remote` avec le dossier persistant. Une fois la connexion à l’origine HTTPS vérifiée, activer `VITE_EDITORIAL_AUTH_READY=true` et `VITE_EDITORIAL_SIGN_IN_URL=https://<hote-de-l-atelier>/connexion` dans les paramètres de build du site public. Après une publication autorisée, tester **Connexion**, le code e-mail, la sauvegarde du brouillon, puis **Se déconnecter** et le retour à l’origine publique. Le site reste accessible aux visiteurs sans authentification.
 
 Pour les médias, `/api/media/upload` délivre une autorisation d’envoi temporaire vers un emplacement privé. Après l’envoi, `/api/media/finish` relit le fichier, vérifie sa taille, son type et son SHA-256, puis enregistre une référence adressée par empreinte. La préparation d’un candidat par `/api/prepare` vérifie des conditions supplémentaires, dont la durée des MP3. Tester un petit fichier autorisé et vérifier qu’un autre espace ou un membre révoqué ne peut pas y accéder.
 

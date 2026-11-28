@@ -99,10 +99,11 @@ export async function launchChrome({ profile, origin, install, width = 1100, hei
   await mkdir(profile, { recursive: true });
   assert.equal(await realpath(profile), join(parent, 'chrome-profile'));
   await rm(join(profile, 'DevToolsActivePort'), { force: true });
+  const loopback = new URL(origin).hostname === 'localhost' ? ', EXCLUDE localhost' : '';
   const child = spawn(executable, [
     '--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
     '--disable-component-update', '--disable-sync', '--no-proxy-server', '--remote-debugging-address=127.0.0.1',
-    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--remote-debugging-port=0',
+    `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1${loopback}`, '--remote-debugging-port=0',
     `--user-data-dir=${profile}`, `--window-size=${width},${height}`, 'about:blank',
   ], { windowsHide: true, stdio: 'ignore' });
   let failure;

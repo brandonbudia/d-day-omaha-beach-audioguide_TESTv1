@@ -16,6 +16,10 @@ Le site visiteurs demeure statique, construit avec React/Vite. L’atelier réut
 
 ## Démarrage local
 
+Pour essayer le parcours **Connexion** sous Windows, double-cliquer sur `DEMONSTRATION-EDITORIALE.cmd` à la racine du dépôt. Le lanceur prépare une copie visiteurs temporaire, démarre les deux serveurs locaux et ouvre l’audioguide à `http://localhost:44208/`. Utiliser **Connexion**, puis `admin` comme identifiant et mot de passe. L’atelier s’ouvre à `http://127.0.0.1:44209/`. La session de démonstration expire après quinze minutes. Les brouillons et les versions de cet essai se trouvent dans un dossier temporaire distinct créé à chaque démarrage. Laisser la fenêtre du lanceur ouverte pendant l’essai et utiliser `Ctrl+C` pour arrêter les services.
+
+Le lanceur demande le mode développement et reste réservé à la boucle locale. Le mode réel utilise exclusivement la connexion Supabase avec les comptes autorisés. [Configuration distante](ACTIVATION-DISTANTE.md)
+
 Depuis la racine de TESTv1, lancez une fois le service avec Node et les dépendances déjà installées. Choisissez un dossier privé, absolu et hors du dépôt. Exemple à adapter au poste :
 
 ```powershell
