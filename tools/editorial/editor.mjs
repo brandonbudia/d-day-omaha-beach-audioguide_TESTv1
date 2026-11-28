@@ -15,6 +15,9 @@ let localChanges = false;
 let conflict = false;
 let publicationBusy = false;
 let autoSaveTimer;
+let publicationTimer;
+
+const storagePlace = () => studio?.remote ? 'à distance' : 'sur ce poste';
 
 function status(message, error = false) {
   $('status').textContent = message;
@@ -57,9 +60,9 @@ function persistDraft() {
       studio.revision = revision;
       if (snapshot === draft) {
         localChanges = false;
-        status('Brouillon enregistré sur ce poste.');
+        status(`Brouillon enregistré ${storagePlace()}.`);
       }
-      $('storage-status').textContent = 'Brouillon enregistré sur ce poste.';
+      $('storage-status').textContent = `Brouillon enregistré ${storagePlace()}.`;
     } catch (error) {
       if (error.status === 409) conflict = true;
       $('storage-status').textContent = error.message;
@@ -74,7 +77,7 @@ function persistDraft() {
 function updateDraft(next, message) {
   draft = validateDraft(next, catalog);
   if (studio) {
-    status('Le brouillon a changé. Enregistrement sur ce poste en cours.');
+    status('Le brouillon a changé. Enregistrement en cours.');
     $('publication-report').hidden = true;
     render();
     persistDraft();
@@ -101,7 +104,7 @@ function render() {
   renderPublication();
   const changes = summarizeDraft(draft, catalog);
   const activeCount = draft.stations.length - changes.archived.length;
-  $('summary').textContent = `${activeCount} actives · ${changes.archived.length} archivées · ${changes.created.length} nouvelles · ${changes.edited.length} modifiées · ${changes.mediaCount} média(s) proposé(s)${changes.reordered ? ' · ordre modifié' : ''}. Brouillon local.`;
+  $('summary').textContent = `${activeCount} actives · ${changes.archived.length} archivées · ${changes.created.length} nouvelles · ${changes.edited.length} modifiées · ${changes.mediaCount} média(s) proposé(s)${changes.reordered ? ' · ordre modifié' : ''}. ${studio?.remote ? 'Brouillon partagé.' : 'Brouillon local.'}`;
   renderList();
   const station = currentStation();
   $('editor').hidden = !station;
@@ -345,6 +348,15 @@ $('media-form').addEventListener('submit', async (event) => {
 });
 
 async function uploadMedia(file, kind) {
+  if (studio?.remote) {
+    const ticket = await api('media/upload', 'POST', { name: file.name, bytes: file.size, kind });
+    const response = await fetch(ticket.url, {
+      method: 'PUT', body: file, headers: { 'Content-Type': ticket.mime, 'x-upsert': 'false' },
+      credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+    });
+    if (!response.ok) throw new Error('Le transfert vers le stockage privé a échoué.');
+    return await api('media/finish', 'POST', { id: ticket.id });
+  }
   const response = await fetch('/api/media?kind=' + kind, {
     method: 'POST', body: file,
     headers: { 'Content-Type': 'application/octet-stream', 'X-Editorial-File': encodeURIComponent(file.name) },
@@ -395,26 +407,65 @@ function publishStatus(message, error = false) {
   $('publication-status').toggleAttribute('data-error', error);
 }
 
+const publicationLabels = {
+  queued: 'En attente', building: 'Préparation du déploiement', verifying: 'Vérification des fichiers',
+  activating: 'Activation en cours', confirming: 'Vérification de la version servie', published: 'Publication vérifiée',
+  restored: 'Restauration vérifiée', failed: 'Échec', cancelled: 'Annulée',
+};
+const finalPublication = new Set(['published', 'restored', 'failed', 'cancelled']);
+
+function publishedBefore(id) {
+  return studio.publication?.jobs.some((job) => job.releaseId === id && (job.status === 'published' || job.status === 'restored'));
+}
+
+function displayPublicationJob() {
+  clearTimeout(publicationTimer);
+  const area = $('publication-job');
+  const latest = studio.publication?.jobs.at(-1);
+  area.hidden = !latest;
+  $('cancel-publication').hidden = !(studio.canActivate && latest && ['queued', 'building', 'verifying'].includes(latest.status));
+  if (!latest) return false;
+  area.textContent = `${publicationLabels[latest.status]} · version ${latest.releaseId.slice(0, 8)}`;
+  const pending = !finalPublication.has(latest.status);
+  if (pending) publicationTimer = setTimeout(() => {
+    refreshVersions($('version-list').value).catch((error) => publishStatus(error.message, true));
+  }, 2500);
+  return pending;
+}
+
 function renderPublication() {
   if (!studio) return;
   const busy = publicationBusy || pendingSaves > 0;
+  const pendingPublication = displayPublicationJob();
+  const selectedVersion = $('version-list').value;
   $('reload-draft').hidden = !conflict;
   $('reload-draft').disabled = busy;
   $('persist-draft').disabled = busy || conflict;
   $('validate-draft').disabled = busy || !studio.revision || localChanges || conflict;
   $('prepare-release').disabled = $('validate-draft').disabled;
-  $('version-list').disabled = busy || !studio.versions.length;
-  $('preview-release').disabled = $('version-list').disabled;
-  $('activate-release').disabled = $('version-list').disabled || !studio.canActivate || $('version-list').value === studio.active;
-  $('activate-release').textContent = studio.active ? 'Remplacer la version locale' : 'Activer sur ce poste';
+  $('version-list').disabled = busy || !$('version-list').options.length;
+  $('preview-release').disabled = $('version-list').disabled || studio.canPreview === false || !studio.versions.some(({ id }) => id === selectedVersion);
+  const active = studio.publication?.active?.releaseId ?? studio.active;
+  $('activate-release').disabled = $('version-list').disabled || !studio.canActivate || pendingPublication || selectedVersion === active;
+  $('cancel-publication').disabled = busy;
+  $('activate-release').textContent = studio.remote
+    ? publishedBefore(selectedVersion) ? 'Restaurer cette version' : 'Publier cette version'
+    : studio.active ? 'Remplacer la version locale' : 'Activer sur ce poste';
 }
 
 function displayVersions(preferred) {
-  $('version-list').replaceChildren(...studio.versions.map((item) => new Option(
-    `${new Date(item.createdAt).toLocaleString('fr')}${item.id === studio.active ? ' · active' : ''} · ${item.id.slice(0, 8)}`, item.id)));
-  if (preferred && studio.versions.some(({ id }) => id === preferred)) $('version-list').value = preferred;
+  const versions = new Map(studio.versions.map((item) => [item.id, item.createdAt]));
+  for (const job of studio.publication?.jobs ?? []) if (publishedBefore(job.releaseId) && !versions.has(job.releaseId)) {
+    versions.set(job.releaseId, job.approvedAt);
+  }
+  const activeId = studio.publication?.active?.releaseId ?? studio.active;
+  $('version-list').replaceChildren(...[...versions].map(([id, createdAt]) => new Option(
+    `${new Date(createdAt).toLocaleString('fr')}${id === activeId ? ' · active' : ''} · ${id.slice(0, 8)}`, id)));
+  if (preferred && versions.has(preferred)) $('version-list').value = preferred;
   const active = studio.versions.find(({ id }) => id === studio.active);
-  const activeLabel = active ? `Version locale active du ${new Date(active.createdAt).toLocaleString('fr')}.` :
+  const activeLabel = studio.remote ? (studio.publication ? activeId ? `Version publique vérifiée · ${activeId.slice(0, 8)}.` : 'Aucune version publique enregistrée.'
+    : studio.canPreview ? 'Aperçu privé disponible. Publication distante à configurer.' : 'Origine d’aperçu privé et publication distante à configurer.') :
+    active ? `Version locale active du ${new Date(active.createdAt).toLocaleString('fr')}.` :
     studio.active ? 'La version active est illisible. Sélectionnez une version précédente.' : 'Aucune version activée sur ce poste.';
   $('active-version').textContent = activeLabel + (studio.unreadable?.length ? ' Certaines versions sont illisibles.' : '');
   renderPublication();
@@ -425,6 +476,8 @@ async function refreshVersions(preferred) {
   studio.active = remote.active;
   studio.versions = remote.versions;
   studio.unreadable = remote.unreadable;
+  studio.publication = remote.publication;
+  studio.canActivate = remote.canActivate;
   displayVersions(preferred);
 }
 
@@ -452,10 +505,19 @@ $('reload-draft').addEventListener('click', () => {
     conflict = false;
     localChanges = false;
     selected = draft.stations.find((station) => !station.archived)?.id;
-    $('storage-status').textContent = 'Brouillon relu depuis ce poste.';
+    $('storage-status').textContent = `Brouillon relu ${storagePlace()}.`;
     displayVersions();
     render();
   });
+});
+
+$('sign-out').addEventListener('click', async () => {
+  if ((hasUnsavedEdits() || localChanges || pendingSaves) && !window.confirm('Des saisies peuvent être perdues. Se déconnecter ?')) return;
+  try {
+    await api('session/logout', 'POST');
+    localChanges = false;
+    window.location.replace('/connexion');
+  } catch (error) { status(error.message, true); }
 });
 $('validate-draft').addEventListener('click', () => publicationAction(async () => {
   publishStatus('Vérification en cours…');
@@ -488,15 +550,29 @@ $('preview-release').addEventListener('click', () => publicationAction(async () 
 }));
 $('activate-release').addEventListener('click', () => {
   const selected = $('version-list').selectedOptions[0];
-  if (!selected || !window.confirm(`Activer sur ce poste la version « ${selected.textContent} » après vérification de ses fichiers ?`)) return;
+  const action = studio.remote ? publishedBefore(selected?.value) ? 'Restaurer en ligne' : 'Publier en ligne' : 'Activer sur ce poste';
+  if (!selected || !window.confirm(`${action} la version « ${selected.textContent} » après vérification de ses fichiers ?`)) return;
   publicationAction(async () => {
     const id = selected.value;
+    if (studio.remote) {
+      const { generation, active } = studio.publication;
+      await api('activate', 'POST', { id, active: active?.releaseId ?? null, generation, kind: publishedBefore(id) ? 'restore' : 'publish', key: crypto.randomUUID() });
+      await refreshVersions(id);
+      publishStatus('Demande enregistrée. Suivez son état ci-dessous.');
+      return;
+    }
     publishStatus('Vérification des fichiers de la version…');
     await api('activate', 'POST', { id, active: studio.active });
     await refreshVersions(id);
     publishStatus('Version locale active. Les autres versions restent disponibles.');
   });
 });
+
+$('cancel-publication').addEventListener('click', () => publicationAction(async () => {
+  await api('publication/cancel', 'POST', { id: studio.publication.jobs.at(-1).id });
+  await refreshVersions($('version-list').value);
+  publishStatus('Demande annulée.');
+}));
 
 try {
   const response = await fetch('/catalog.json');
@@ -505,10 +581,6 @@ try {
   baseline = new Map(catalog.stations.map((station) => [station.id, station]));
   storageKey = `dday-editorial-v1:${catalog.revision}`;
   draft = createDraft(catalog);
-  try {
-    const saved = localStorage.getItem(storageKey);
-    if (saved) draft = validateDraft(JSON.parse(saved), catalog);
-  } catch { status('Le brouillon local n’a pas pu être relu. Vous pouvez ouvrir un fichier exporté.', true); }
   const workspaceResponse = await fetch('/api/studio');
   if (workspaceResponse.status !== 404) {
     const workspace = await workspaceResponse.json();
@@ -517,9 +589,21 @@ try {
       studio = workspace;
       if (workspace.draft) draft = validateDraft(workspace.draft, catalog);
       $('publication').hidden = false;
-      $('storage-status').textContent = workspace.draft ? 'Brouillon enregistré sur ce poste.' : 'Enregistrez un premier brouillon pour vérifier et prévisualiser.';
+      $('storage-status').textContent = workspace.draft ? `Brouillon enregistré ${storagePlace()}.` : 'Enregistrez un premier brouillon pour le vérifier.';
+      if (workspace.remote) {
+        $('sign-out').hidden = false;
+        $('publication-label').textContent = 'Brouillon partagé et versions';
+        $('draft-state').textContent = 'Brouillon partagé du musée';
+        $('version-heading').textContent = 'Aperçu et publication';
+      }
       displayVersions(workspace.active);
     }
+  }
+  if (!studio?.remote && !studio?.draft) {
+    try {
+      const saved = localStorage.getItem(storageKey);
+      if (saved) draft = validateDraft(JSON.parse(saved), catalog);
+    } catch { status('Le brouillon local n’a pas pu être relu. Vous pouvez ouvrir un fichier exporté.', true); }
   }
   selected = draft.stations.find((station) => !station.archived)?.id;
   $('audio-language').replaceChildren(...LANGUAGES.map((id) => new Option(languageNames.of(id), id)));

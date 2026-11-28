@@ -9,6 +9,10 @@
   --teal: #245b5d;
   --ochre: #ddbb7e;
 }
+
+.connection-panel { max-width: 32rem; margin-inline: auto; padding: 1.5rem; }
+.connection-panel form:not([hidden]) { display: grid; gap: .75rem; justify-items: start; }
+.connection-panel input { width: 100%; }
 *, *::before, *::after { box-sizing: border-box; }
 body { margin: 0; }
 [hidden] { display: none !important; }

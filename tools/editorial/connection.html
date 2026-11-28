@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Connexion à l’atelier · D-Day Omaha</title>
+    <link rel="stylesheet" href="/editor.css">
+    <script type="module" src="/connection.mjs"></script>
+  </head>
+  <body>
+    <header class="masthead">
+      <div class="heading">
+        <p class="kicker">D-Day Omaha · Audioguide</p>
+        <h1>Connexion à l’atelier</h1>
+      </div>
+    </header>
+    <main class="workspace">
+      <div class="publication connection-panel">
+        <form id="email-form">
+          <label for="email">Adresse e-mail professionnelle</label>
+          <input type="email" id="email" autocomplete="email" maxlength="254" required>
+          <button type="submit" class="primary">Recevoir un code</button>
+        </form>
+        <form id="code-form" hidden>
+          <label for="code">Code reçu par e-mail</label>
+          <input type="text" id="code" inputmode="numeric" autocomplete="one-time-code" minlength="6" maxlength="10" pattern="[0-9]{6,10}" required>
+          <div class="transfer">
+            <button type="submit" class="primary">Se connecter</button>
+            <button type="button" id="change-email">Changer d’adresse</button>
+          </div>
+        </form>
+        <p id="connection-status" role="status" aria-live="polite">Utilisez votre adresse autorisée pour l’atelier.</p>
+      </div>
+    </main>
+  </body>
+</html>

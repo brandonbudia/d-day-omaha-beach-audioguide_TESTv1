@@ -1,10 +1,25 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { editorialPermission, type EditorialSession, type ResolveEditorialSession } from './access';
 import { MAX_DRAFT_BYTES, validateDraft } from './draft.mjs';
 import { createEditorialReleases, ReleaseConflict, ReleaseInvalid, type CandidateBuilder, type EditorialDraft } from './releases';
 import { createEditorialWorkspace, EditorialDraftConflict, EditorialWorkspaceBusy } from './workspace';
+import { editorialSessionToken } from './session';
+import { RemotePublicationAccessError, RemotePublicationConflict, RemotePublicationInvalid, type createRemotePublication } from './remote-publication';
+import { SupabaseEditorialError } from './supabase';
+
+export type EditorialPublisher = Pick<ReturnType<typeof createRemotePublication>, 'read' | 'request' | 'cancel'>;
 
 const mediaLimit = 30 * 1024 * 1024;
+
+export interface RemoteEditorialWorkspace {
+  readDraft(): Promise<{ draft: unknown; revision: string | null }>;
+  saveDraft(draft: EditorialDraft, expectedRevision: string | null): Promise<{ revision: string }>;
+  createMediaUpload(input: { kind: 'image' | 'audio'; name: string; bytes: number }): Promise<{ id: string; url: string; mime: string; expiresAt: unknown }>;
+  finishMediaUpload(id: string): Promise<{ name: string; mime: string; bytes: number; sha256: string }>;
+  readMedia(sha256: string, options?: { method?: 'GET' | 'HEAD'; range?: string }): Promise<Response | null>;
+}
 
 class RequestError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -43,7 +58,7 @@ function revision(value: unknown) {
 }
 
 export async function createEditorialApi({
-  directory, catalog, build, getCodeRevision, authorize, workspaceId = 'museum', preview, serveMedia,
+  directory, catalog, build, getCodeRevision, authorize, workspaceId = 'museum', preview, privatePreview, serveMedia, remoteWorkspace, publisher,
 }: {
   directory: string;
   catalog: Parameters<typeof validateDraft>[1];
@@ -51,7 +66,10 @@ export async function createEditorialApi({
   getCodeRevision: () => Promise<string>;
   authorize?: ResolveEditorialSession;
   workspaceId?: string;
+  remoteWorkspace?: (token: string) => RemoteEditorialWorkspace;
+  publisher?: EditorialPublisher;
   preview: (id: string, output: string, files: string[]) => Promise<string>;
+  privatePreview?: (token: string, output: string, files: string[]) => string;
   serveMedia: (request: IncomingMessage, response: ServerResponse, path: string, mime: string) => Promise<void>;
 }) {
   const workspace = await createEditorialWorkspace(directory);
@@ -66,11 +84,38 @@ export async function createEditorialApi({
     catch (error) { throw new RequestError(422, (error as Error).message); }
   };
 
-  async function readCurrent(expected: unknown) {
-    const { draft, revision: current } = await workspace.readDraft();
+  async function readCurrent(store: Pick<RemoteEditorialWorkspace, 'readDraft'>, expected: unknown) {
+    const { draft, revision: current } = await store.readDraft();
     if (revision(expected) !== current) throw new RequestError(409, 'Le brouillon a changé. Rechargez son état avant de continuer.');
     if (!draft) throw new RequestError(409, 'Enregistrez un brouillon avant la vérification.');
     return checkedDraft(draft);
+  }
+
+  async function stageRemoteMedia(store: RemoteEditorialWorkspace, draft: EditorialDraft) {
+    const staged = new Set<string>();
+    for (const station of draft.stations) for (const proposal of station.media) {
+      if (staged.has(proposal.sha256)) continue;
+      const response = await store.readMedia(proposal.sha256);
+      if (!response?.ok || !response.body) throw new RequestError(422, 'Un média privé référencé par le brouillon est indisponible.');
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          size += value.length;
+          if (size > proposal.bytes || size > mediaLimit) throw new RequestError(422, 'Un média privé dépasse sa taille déclarée.');
+          chunks.push(value);
+        }
+      } finally { await reader.cancel().catch(() => undefined); }
+      const payload = Uint8Array.from(Buffer.concat(chunks, size));
+      const validated = await workspace.saveMedia({ name: proposal.name, size, arrayBuffer: async () => payload.buffer }, proposal.kind);
+      if (validated.sha256 !== proposal.sha256 || validated.bytes !== proposal.bytes || validated.mime !== proposal.mime) {
+        throw new RequestError(422, 'Les octets d’un média privé ne correspondent pas au brouillon.');
+      }
+      staged.add(proposal.sha256);
+    }
   }
 
   return async function api(request: IncomingMessage, response: ServerResponse, origin: string) {
@@ -79,40 +124,76 @@ export async function createEditorialApi({
       const method = request.method;
       const mutation = method === 'POST' || method === 'PUT';
       if (mutation && (request.headers.origin !== origin || request.headers['sec-fetch-site'] === 'cross-site')) {
-        throw new RequestError(403, 'Cette opération doit être demandée depuis l’atelier local.');
+        throw new RequestError(403, 'Cette opération doit être demandée depuis l’atelier.');
       }
       let session: EditorialSession | null;
       try { session = authorize ? await authorize(request) : localOperator; }
       catch { throw new RequestError(503, 'La vérification de session est indisponible.'); }
       const right = editorialPermission(session, path === '/api/activate' ? 'activate' : 'edit', workspaceId);
       if (right !== 200) throw new RequestError(right, 'Accès à l’atelier refusé.');
+      const token = remoteWorkspace ? editorialSessionToken(request) : null;
+      if (remoteWorkspace && !token) throw new RequestError(401, 'Reconnectez-vous à l’atelier.');
+      const remote = remoteWorkspace && token ? remoteWorkspace(token) : null;
+      const store = remote ?? workspace;
 
       if (path === '/api/studio' && method === 'GET') {
-        return json(response, 200, { ...await workspace.readDraft(), ...await releases.list(), canActivate: session?.role === 'administrator' });
+        return json(response, 200, { ...await store.readDraft(), ...await releases.list(), remote: !!remote, canPreview: !authorize || !!privatePreview,
+          canActivate: (!remote || !!publisher) && session?.role === 'administrator',
+          publication: remote && publisher ? await publisher.read(session) : undefined });
       }
       if (path === '/api/draft' && method === 'PUT') {
         const input = await jsonBody(request);
-        return json(response, 200, await workspace.saveDraft(checkedDraft(input.draft), revision(input.revision)));
+        return json(response, 200, await store.saveDraft(checkedDraft(input.draft), revision(input.revision)));
       }
       if (method === 'POST' && (path === '/api/validate' || path === '/api/prepare')) {
         const input = await jsonBody(request);
-        const draft = await readCurrent(input.revision);
+        const draft = await readCurrent(store, input.revision);
+        if (remote) await stageRemoteMedia(remote, draft);
         if (path === '/api/validate') return json(response, 200, await releases.validate(draft));
         return json(response, 200, { id: await releases.prepare(draft) });
       }
       if (path === '/api/activate' && method === 'POST') {
+        if (remote && !publisher) throw new RequestError(501, 'La publication distante nécessite une destination activée.');
         const input = await jsonBody(request);
         if (typeof input.id !== 'string') throw new RequestError(400, 'Version invalide.');
+        if (remote && publisher) {
+          if (input.kind !== 'restore' && input.kind !== 'publish') throw new RequestError(400, 'Opération de version invalide.');
+          if (typeof input.generation !== 'number' || typeof input.key !== 'string') throw new RequestError(400, 'Demande de version invalide.');
+          if (input.kind === 'publish') await releases.verifyRelease(input.id);
+          const job = await publisher.request(session, { kind: input.kind, releaseId: input.id, expectedActive: revision(input.active), expectedGeneration: input.generation, idempotencyKey: input.key });
+          return json(response, 202, { id: job.id, status: job.status });
+        }
         return json(response, 200, await releases.activate(input.id, revision(input.active)));
       }
+      if (remote && publisher && path === '/api/publication/cancel' && method === 'POST') {
+        const { id } = await jsonBody(request);
+        if (typeof id !== 'string') throw new RequestError(400, 'Demande de version invalide.');
+        const job = await publisher.cancel(session, id);
+        return json(response, 200, { id: job.id, status: job.status });
+      }
       if (path === '/api/preview' && method === 'POST') {
-        if (authorize) throw new RequestError(501, 'L’aperçu de session partagée nécessite une origine privée configurée.');
+        if (authorize && !(privatePreview && token)) throw new RequestError(501, 'L’aperçu de session partagée nécessite une origine privée configurée.');
         const input = await jsonBody(request);
         if (typeof input.id !== 'string') throw new RequestError(400, 'Version invalide.');
         const { release, outputDirectory } = await releases.verifyRelease(input.id);
-        return json(response, 200, { url: await preview(release.id, outputDirectory, release.files.map(({ path }) => path)) });
+        const files = release.files.map(({ path }) => path);
+        return json(response, 200, { url: privatePreview && token ? privatePreview(token, outputDirectory, files) : await preview(release.id, outputDirectory, files) });
       }
-      if ((path === '/api/media?kind=image' || path === '/api/media?kind=audio') && method === 'POST') {
+      if (remote && path === '/api/media/upload' && method === 'POST') {
+        const input = await jsonBody(request);
+        const { kind, name, bytes } = input;
+        if ((kind !== 'image' && kind !== 'audio') || typeof name !== 'string' || !name || name.length > 255 ||
+          typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes <= 0 || bytes > (kind === 'image' ? 10 * 1024 * 1024 : mediaLimit)) {
+          throw new RequestError(422, 'Nom, type ou taille du média invalide.');
+        }
+        return json(response, 200, await remote.createMediaUpload({ kind, name, bytes }));
+      }
+      if (remote && path === '/api/media/finish' && method === 'POST') {
+        const { id } = await jsonBody(request);
+        if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw new RequestError(400, 'Transfert inconnu.');
+        return json(response, 200, await remote.finishMediaUpload(id));
+      }
+      if (!remote && (path === '/api/media?kind=image' || path === '/api/media?kind=audio') && method === 'POST') {
         if (request.headers['content-type'] !== 'application/octet-stream') throw new RequestError(415, 'Fichier binaire attendu.');
         const encodedName = request.headers['x-editorial-file'];
         if (typeof encodedName !== 'string' || encodedName.length > 2048) throw new RequestError(400, 'Nom du fichier invalide.');
@@ -138,6 +219,19 @@ export async function createEditorialApi({
       }
       const media = /^\/api\/media\/([a-f0-9]{64})$/.exec(path);
       if (media && (method === 'GET' || method === 'HEAD')) {
+        if (remote) {
+          const upstream = await remote.readMedia(media[1], { method, range: request.headers.range });
+          if (!upstream) throw new RequestError(404, 'Fichier vérifié introuvable.');
+          if (![200, 206, 416].includes(upstream.status)) throw new RequestError(502, 'Stockage privé temporairement indisponible.');
+          for (const name of ['content-type', 'content-range', 'content-length', 'accept-ranges']) {
+            const value = upstream.headers.get(name);
+            if (value) response.setHeader(name, value);
+          }
+          response.writeHead(upstream.status);
+          if (method === 'HEAD' || !upstream.body) response.end();
+          else await pipeline(Readable.from(upstream.body), response);
+          return;
+        }
         const file = await workspace.getMediaPath(media[1]);
         if (!file) throw new RequestError(404, 'Fichier vérifié introuvable.');
         return await serveMedia(request, response, file.path, file.mime);
@@ -150,6 +244,9 @@ export async function createEditorialApi({
       if (error instanceof EditorialWorkspaceBusy) return json(response, 423, { error: error.message });
       if (error instanceof ReleaseConflict) return json(response, 409, { error: error.message });
       if (error instanceof ReleaseInvalid) return json(response, 422, { error: error.message });
+      if (error instanceof RemotePublicationAccessError || error instanceof SupabaseEditorialError) return json(response, error.status, { error: error.message });
+      if (error instanceof RemotePublicationConflict) return json(response, 409, { error: error.message });
+      if (error instanceof RemotePublicationInvalid) return json(response, 422, { error: error.message });
       return json(response, 500, { error: 'Opération interrompue. La dernière version active a été conservée.' });
     }
   };
