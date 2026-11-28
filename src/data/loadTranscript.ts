@@ -1,5 +1,6 @@
 import type { SupportedLanguage } from '../i18n/translations';
 import { resolveTranscriptFromRegistry, type TranscriptAudioResource, type TranscriptRecord } from './transcriptResolution';
+import { editorialTranscripts } from './editorialContent';
 
 type Records = Readonly<Record<string, TranscriptRecord>>;
 
@@ -22,8 +23,10 @@ function loadRecords(language: SupportedLanguage): Promise<Records> {
   const loading = pending.get(language);
   if (loading) return loading;
   const request = importRecords[language]().then((records) => {
-    loaded.set(language, records);
-    return records;
+    const editorial = editorialTranscripts[language];
+    const combined = editorial ? { ...records, ...editorial } : records;
+    loaded.set(language, combined);
+    return combined;
   }).finally(() => pending.delete(language));
   pending.set(language, request);
   return request;

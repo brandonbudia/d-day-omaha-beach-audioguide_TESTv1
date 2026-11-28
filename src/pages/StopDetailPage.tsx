@@ -2,6 +2,7 @@ import React from 'react';
 import { ArrowLeft, ArrowRight, BadgeInfo, Bookmark, BookOpen, CheckCircle2, Clock3, Eye, Images, Map, MapPin, Play, Quote, ZoomIn } from 'lucide-react';
 import { STOPS } from '../data/stops';
 import { getStopLabel } from '../data/stopLabels';
+import { editorialStationField } from '../data/editorialContent';
 import { t, SupportedLanguage } from '../i18n/translations';
 import { detailLabel, visualLabel } from '../i18n/visualLabels';
 import { audioPlayer } from '../audio/audioStore';
@@ -41,6 +42,9 @@ export const StopDetailPage: React.FC<StopDetailPageProps> = ({ stopId, onNaviga
   const visitor = useVisitorState();
   const stop = STOPS.find((item) => item.id === stopId) || STOPS[0];
   const title = getStopLabel(stop, currentLang);
+  const subtitle = editorialStationField(stop.id, currentLang, 'subtitle');
+  const description = editorialStationField(stop.id, currentLang, 'description');
+  const sector = editorialStationField(stop.id, currentLang, 'sector');
   const currentIndex = STOPS.findIndex((item) => item.id === stop.id);
   const previous = STOPS[currentIndex - 1];
   const next = STOPS[currentIndex + 1];
@@ -103,7 +107,7 @@ export const StopDetailPage: React.FC<StopDetailPageProps> = ({ stopId, onNaviga
 
       <section className="museum-piece-essential" aria-labelledby={`${tabPrefix}-essential`}>
         <h3 id={`${tabPrefix}-essential`}>{detailLabel(currentLang, 'essential')}</h3>
-        <p lang="fr">{stop.subtitle}</p>
+        <p lang={subtitle ? currentLang : 'fr'}>{subtitle ?? stop.subtitle}</p>
       </section>
 
       <button type="button" className="museum-button-secondary museum-piece-discovered" onClick={() => visitorStore.markDiscovered(stop.id)} disabled={discovered} aria-pressed={discovered}>
@@ -128,6 +132,7 @@ export const StopDetailPage: React.FC<StopDetailPageProps> = ({ stopId, onNaviga
         {activeTab === 'recit' && <>
           {currentLang === 'en' && <EnglishNarrative stopId={stop.id} />}
           {(hasWiviNarratives(currentLang) || (currentLang === 'pl' && resource.status === 'ready')) && <WiviNarrative stopId={stop.id} language={currentLang} />}
+          {description && <p lang={currentLang}>{description}</p>}
           <FrenchReference language={currentLang}>
           {observedKey && <div className="museum-piece-observe museum-card"><Eye size={23} aria-hidden="true" /><div><h3>{detailLabel(currentLang, 'observe')}</h3><p>{detailLabel(currentLang, observedKey)}</p></div></div>}
           <div className="museum-piece-context museum-card">
@@ -176,7 +181,7 @@ export const StopDetailPage: React.FC<StopDetailPageProps> = ({ stopId, onNaviga
             <img src={existingPlanUrl} alt={t('tab_map', currentLang)} loading="lazy" decoding="async" />
             <p lang={title.language}>{title.text} · <span lang="fr">{stop.coordinates}</span></p>
           </div>
-          <div className="museum-piece-context museum-card"><h3>{t('tactical_instructions', currentLang)}</h3><p><span lang="fr">{stop.sector}</span> — {t('tactical_guide_text', currentLang)}</p><p className="museum-muted">{detailLabel(currentLang, 'existingLocation')}</p></div>
+          <div className="museum-piece-context museum-card"><h3>{t('tactical_instructions', currentLang)}</h3><p><span lang={sector ? currentLang : 'fr'}>{sector ?? stop.sector}</span> — {t('tactical_guide_text', currentLang)}</p><p className="museum-muted">{detailLabel(currentLang, 'existingLocation')}</p></div>
         </>}
       </section>
 

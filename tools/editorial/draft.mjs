@@ -1,6 +1,8 @@
 export const LANGUAGES = ['fr', 'en', 'de', 'it', 'pl', 'nl', 'es'];
 export const MAX_DRAFT_BYTES = 1024 * 1024;
 export const STATION_FIELDS = { title: 180, subtitle: 400, description: 4000, sector: 140 };
+const reviewStates = ['draft', 'review', 'validated'];
+const isRecord = (value) => value && typeof value === 'object' && !Array.isArray(value);
 
 function text(value, limit, label, required = false) {
   if (typeof value !== 'string' || value.length > limit || (required && !value.trim())) {
@@ -25,6 +27,65 @@ function validateMediaList(proposals) {
     slots.add(slot);
     return { kind, language, name: text(name, 255, 'Nom de fichier', true), mime, bytes, sha256, credit: text(credit, 400, 'Crédit', image) };
   });
+}
+
+function languageEntries(proposals, parse) {
+  if (proposals === undefined) return undefined;
+  if (!isRecord(proposals)) throw new Error('Les contenus par langue sont invalides.');
+  const entries = Object.entries(proposals).map(([language, value]) => {
+    if (!LANGUAGES.includes(language) || !isRecord(value) || value.language !== language) throw new Error('Langue éditoriale invalide.');
+    return [language, parse(value, language)];
+  });
+  return entries.length ? Object.fromEntries(entries) : undefined;
+}
+
+function validateTranslation(value, language, id) {
+  if (language === 'fr' || value.id !== id || !reviewStates.includes(value.status) || !isRecord(value.fields)) {
+    throw new Error('La traduction ne correspond pas à la station ou à sa langue.');
+  }
+  const fields = Object.fromEntries(Object.entries(STATION_FIELDS).filter(([key]) => key in value.fields).map(([key, limit]) =>
+    [key, text(value.fields[key], limit, `Traduction ${id} · ${key}`)]));
+  return { id, language, status: value.status, fields };
+}
+
+const timing = (value) => {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new Error('Position de transcription invalide.');
+  return value;
+};
+
+function entries(value, maximum, parse) {
+  if (!Array.isArray(value) || value.length > maximum) throw new Error('Liste de transcription invalide.');
+  return value.map((item) => parse(item));
+}
+
+function validateTranscript(value, language, id) {
+  if (value.id !== id || typeof value.audioSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(value.audioSha256) || !reviewStates.includes(value.review)) {
+    throw new Error('La transcription doit identifier la station, la langue et les octets audio.');
+  }
+  const segments = entries(value.segments, 2000, (segment) => {
+    const { startSeconds, endSeconds, wordTimings } = segment ?? {};
+    return {
+      text: text(segment?.text, 4000, 'Segment', true), startSeconds: timing(startSeconds),
+      ...(endSeconds === undefined ? {} : { endSeconds: timing(endSeconds) }),
+      ...(wordTimings === undefined ? {} : { wordTimings: entries(wordTimings, 1000, (word) => {
+        const tokenIndex = word?.tokenIndex;
+        if (tokenIndex !== undefined && (!Number.isSafeInteger(tokenIndex) || tokenIndex < 0)) throw new Error('Indice de mot invalide.');
+        return { text: text(word?.text, 200, 'Mot', true), startSeconds: timing(word?.startSeconds), endSeconds: timing(word?.endSeconds),
+          ...(tokenIndex === undefined ? {} : { tokenIndex }) };
+      }) }),
+    };
+  });
+  const untimedPhrases = value.untimedPhrases === undefined ? undefined : entries(value.untimedPhrases, 500, (phrase) => {
+    if (!Number.isSafeInteger(phrase?.beforeSegment) || phrase.beforeSegment < 0 || phrase.beforeSegment > segments.length) {
+      throw new Error('Position de paragraphe sans minutage invalide.');
+    }
+    return { beforeSegment: phrase.beforeSegment, text: text(phrase.text, 4000, 'Paragraphe sans minutage', true) };
+  });
+  const referenceOnlyParagraphs = entries(value.referenceOnlyParagraphs, 500, (item) => text(item, 4000, 'Paragraphe de référence', true));
+  if (!segments.length && !untimedPhrases?.length && !referenceOnlyParagraphs.length) throw new Error('La transcription est vide.');
+  return { id, language, review: value.review, audioSha256: value.audioSha256,
+    corpusRevision: text(value.corpusRevision, 128, 'Révision du corpus', true), segments,
+    ...(untimedPhrases === undefined ? {} : { untimedPhrases }), referenceOnlyParagraphs };
 }
 
 export function createDraft(catalog) {
@@ -53,7 +114,10 @@ export function validateDraft(input, catalog) {
     ids.add(station.id);
     const fields = Object.fromEntries(Object.entries(STATION_FIELDS).map(([key, limit]) =>
       [key, text(station[key], limit, `Station ${station.id} — ${key}`, key === 'title')]));
-    return { id: station.id, ...fields, archived: station.archived, media: validateMediaList(station.media) };
+    const translations = languageEntries(station.translations, (value, language) => validateTranslation(value, language, station.id));
+    const transcripts = languageEntries(station.transcripts, (value, language) => validateTranscript(value, language, station.id));
+    return { id: station.id, ...fields, archived: station.archived, media: validateMediaList(station.media),
+      ...(translations ? { translations } : {}), ...(transcripts ? { transcripts } : {}) };
   });
   if (catalog.stations.some(({ id }) => !ids.has(id))) {
     throw new Error('Une station d’origine manque. Utilisez l’archivage pour conserver son identifiant.');
@@ -89,7 +153,7 @@ export function summarizeDraft(draft, catalog) {
   return {
     created: draft.stations.filter(({ id }) => !original.has(id)).map(({ id }) => id),
     edited: draft.stations.filter(({ id, ...station }) => original.has(id) &&
-      Object.keys(STATION_FIELDS).some((key) => station[key] !== original.get(id)[key])).map(({ id }) => id),
+      (station.translations || station.transcripts || Object.keys(STATION_FIELDS).some((key) => station[key] !== original.get(id)[key]))).map(({ id }) => id),
     archived: draft.stations.filter((station) => station.archived).map(({ id }) => id),
     reordered: retainedOrder.some((id, index) => id !== originalOrder[index]),
     mediaCount: draft.stations.reduce((count, station) => count + station.media.length, 0),

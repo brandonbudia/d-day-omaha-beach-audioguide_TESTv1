@@ -6,6 +6,7 @@ import { experienceText as x } from '../i18n/experienceLabels';
 import { getMediaResource } from '../data/mediaCatalog';
 import { formatTime } from '../audio/formatTime';
 import { getStopLabel } from '../data/stopLabels';
+import { editorialStationField } from '../data/editorialContent';
 import { useVisitorState } from '../visit/useVisitorState';
 import { visitorStore, hasListened, isDiscovered, isConsulted } from '../visit/visitorStore';
 
@@ -23,6 +24,7 @@ export function StopCard({ stop, isActive, isPlaying, currentLang, onPlay, onSel
   const piece = state.pieces[stop.id];
   const media = getMediaResource(stop.id, currentLang);
   const title = getStopLabel(stop, currentLang);
+  const subtitle = editorialStationField(stop.id, currentLang, 'subtitle');
   const status = hasListened(piece) ? x('listened', currentLang) : isDiscovered(piece) ? x('discovered', currentLang) : isConsulted(piece) ? x('consulted', currentLang) : '';
   return <article className="visit-station-card" data-playing={isPlaying} data-selected={isActive}>
     <a href={`/stop/${stop.id}?hl=${currentLang}`} className="visit-station-reference" aria-current={isPlaying ? 'true' : undefined} onClick={(event) => {
@@ -33,7 +35,7 @@ export function StopCard({ stop, isActive, isPlaying, currentLang, onPlay, onSel
       <div className="visit-station-copy">
         <p className="museum-eyebrow visit-station-number">{t('nav_stop', currentLang)} {stop.number}{media.status !== 'unavailable' && ` · ${formatTime(media.durationSeconds)}`}</p>
         <h2 lang={title.language}>{title.text}</h2>
-        <p lang="fr" className="museum-muted visit-station-description line-clamp-2">{stop.subtitle}</p>
+        <p lang={subtitle ? currentLang : 'fr'} className="museum-muted visit-station-description line-clamp-2">{subtitle ?? stop.subtitle}</p>
         {status && <p className="visit-station-status">{isDiscovered(piece) && <Check size={15} aria-hidden="true" />}{status}</p>}
       </div>
     </a>

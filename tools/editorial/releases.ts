@@ -2,10 +2,14 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import type { SupportedLanguage } from '../../src/i18n/translations';
+import { getMediaResource } from '../../src/data/mediaCatalog';
+import { inspectEditorialMp3 } from './audio-duration';
+import { reviewCandidateLanguages, type EditorialLanguageDraft } from './candidate-language-plugin';
 export interface EditorialDraft {
   version: number;
   base: string;
-  stations: {
+  stations: (EditorialLanguageDraft['stations'][number] & {
     id: string;
     title: string;
     subtitle: string;
@@ -21,10 +25,10 @@ export interface EditorialDraft {
       sha256: string;
       credit: string;
     }[];
-  }[];
+  })[];
 }
 export type MediaPath = (sha256: string) => Promise<string>;
-export type CandidateBuilder = (input: { outputDirectory: string; draft: EditorialDraft; mediaPath: MediaPath }) => Promise<unknown>;
+export type CandidateBuilder = (input: { outputDirectory: string; draft: EditorialDraft; mediaPath: MediaPath; previousOutputDirectory?: string }) => Promise<unknown>;
 
 interface CheckedFile {
   path: string;
@@ -135,12 +139,10 @@ export async function createEditorialReleases(directory: string, {
   async function validate(draft: EditorialDraft) {
     const errors: string[] = [];
     const warnings: string[] = [];
+    const audio = new Map<string, ReturnType<typeof getMediaResource>>();
     if (!draft.stations.some((station) => !station.archived)) errors.push('Le parcours doit garder au moins une station active.');
     for (const station of draft.stations) {
       for (const proposal of station.media) {
-        if (proposal.kind === 'audio') {
-          errors.push(`Station ${station.id} · le remplacement audio attend une validation indépendante de la durée et de la synchronisation.`);
-        }
         if (proposal.kind === 'image' && proposal.bytes > 5 * 1024 * 1024) {
           errors.push(`Station ${station.id} · la couverture dépasse la limite de 5 Mio du précache public.`);
         }
@@ -148,11 +150,24 @@ export async function createEditorialReleases(directory: string, {
           const stored = await lookupMedia(proposal.sha256);
           if (!stored || stored.mime !== proposal.mime || stored.bytes !== proposal.bytes ||
               await hashFile(stored.path) !== proposal.sha256) throw new Error();
+          if (proposal.kind === 'audio') {
+            const language = proposal.language as SupportedLanguage;
+            try {
+              const inspected = await inspectEditorialMp3(await readFile(stored.path));
+              if (inspected.sha256 !== proposal.sha256 || inspected.bytes !== proposal.bytes) throw new Error();
+              const previous = getMediaResource(station.id, language);
+              audio.set(`${station.id}:${language}`, { ...previous, ...inspected, status: 'ready' });
+              if (previous.sha256 && previous.sha256 !== inspected.sha256) warnings.push(`Station ${station.id} · ${language.toUpperCase()} : remplace les octets audio. L’ancien minutage ne sera plus utilisé.`);
+            } catch { errors.push(`Station ${station.id} · ${language.toUpperCase()} : le décodage indépendant du MP3 a échoué ou est indisponible.`); }
+          }
         } catch {
           errors.push(`Station ${station.id} · joignez de nouveau le fichier « ${proposal.name} ». Ses octets vérifiés sont absents ou différents.`);
         }
       }
     }
+    const languages = reviewCandidateLanguages(draft, (id, language) => audio.get(`${id}:${language}`) ?? getMediaResource(id, language));
+    errors.push(...languages.errors);
+    warnings.push(...languages.warnings);
     if (draft.stations.some((station) => station.archived)) warnings.push('Les stations archivées restent accessibles par leurs liens historiques.');
     if (draft.stations.some((station) => Number(station.id) > 22)) warnings.push('Les nouvelles stations sans narration disponible restent lisibles.');
     warnings.push('Les contrôles techniques ne valident pas le contenu historique.');
@@ -180,7 +195,9 @@ export async function createEditorialReleases(directory: string, {
         const report = await validate(draft);
         if (report.errors.length) throw new ReleaseInvalid(report.errors.join(' '));
         const codeRevision = await getCodeRevision();
-        const id = toHash(JSON.stringify({ draft, codeRevision }));
+        const active = await readActive();
+        const previousOutputDirectory = active ? (await verifyRelease(active)).outputDirectory : undefined;
+        const id = toHash(JSON.stringify({ draft, codeRevision, ...(previousOutputDirectory ? { previous: active } : {}) }));
         if (await lstat(join(root, id)).catch((error) => { if (errorCode(error) !== 'ENOENT') throw error; })) {
           const existing = await verifyRelease(id);
           return existing.release.id;
@@ -188,7 +205,7 @@ export async function createEditorialReleases(directory: string, {
         const stage = await mkdtemp(join(root, '.candidate-'));
         try {
           const outputDirectory = join(stage, 'site');
-          await build({ outputDirectory, draft, mediaPath: async (sha256) => {
+          await build({ outputDirectory, draft, previousOutputDirectory, mediaPath: async (sha256) => {
             const stored = await lookupMedia(sha256);
             if (!stored) throw new ReleaseInvalid('Le fichier vérifié est manquant.');
             return stored.path;
