@@ -49,6 +49,7 @@ test('the authenticated atelier isolates the editor, verifies each request and p
       },
       remote: {
         previewOrigin,
+        visitorOrigin: 'https://visite.example.test',
         configurePublication: (readRelease) => createRemotePublication({
           workspace: 'museum', canActivate: async (subject) => subject === 'staff' && role === 'administrator',
           store: {
@@ -118,6 +119,8 @@ test('the authenticated atelier isolates the editor, verifies each request and p
       assert.equal((await send('/', { host: 'other.example.test' })).status, 421);
       assert.equal((await send('/')).headers.get('location'), '/connexion');
       assert.match(await (await send('/connexion')).text(), /Connexion à l’atelier/);
+      assert.deepEqual(await (await send('/api/session/context')).json(), { mode: 'email', visitorUrl: 'https://visite.example.test/' });
+      assert.equal((await send('/api/session/demo', { method: 'POST', data: { username: 'admin', password: 'admin' } })).status, 401);
       assert.equal((await send('/api/studio')).status, 401);
       assert.equal((await send('/catalog.json')).status, 401);
       const email = 'editor@example.test';

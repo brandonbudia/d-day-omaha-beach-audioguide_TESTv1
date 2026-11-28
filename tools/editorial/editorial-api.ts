@@ -64,7 +64,7 @@ function revision(value: unknown) {
 
 export async function createEditorialApi({
   directory, catalog, build, getCodeRevision, authorize, workspaceId = 'museum', preview, privatePreview, serveMedia, remoteWorkspace,
-  publisher: injectedPublisher, configurePublication, onPublicationRunner,
+  publisher: injectedPublisher, configurePublication, onPublicationRunner, protectedLocalPreview = false, demo = false, visitorUrl,
 }: {
   directory: string;
   catalog: Parameters<typeof handleEditorialLanguages>[2]['catalog'];
@@ -77,6 +77,9 @@ export async function createEditorialApi({
   configurePublication?: (readRelease: (id: string) => Promise<PublicationFiles>) => EditorialPublicationRunner;
   onPublicationRunner?: (runner: EditorialPublicationRunner) => void;
   preview: (id: string, output: string, files: string[]) => Promise<string>;
+  protectedLocalPreview?: boolean;
+  demo?: boolean;
+  visitorUrl?: string;
   privatePreview?: (token: string, output: string, files: string[]) => string;
   serveMedia: (request: IncomingMessage, response: ServerResponse, path: string, mime: string) => Promise<void>;
 }) {
@@ -165,7 +168,7 @@ export async function createEditorialApi({
       }
 
       if (path === '/api/studio' && method === 'GET') {
-        return json(response, 200, { ...await store.readDraft(), ...await releases.list(), remote: !!remote, canPreview: !authorize || !!privatePreview,
+        return json(response, 200, { ...await store.readDraft(), ...await releases.list(), remote: !!remote, demo, visitorUrl, canPreview: !authorize || !!privatePreview || protectedLocalPreview,
           canActivate: (!remote || !!publisher) && session?.role === 'administrator',
           publication: remote && publisher ? await publisher.read(session) : undefined });
       }
@@ -201,7 +204,7 @@ export async function createEditorialApi({
         return json(response, 200, { id: job.id, status: job.status });
       }
       if (path === '/api/preview' && method === 'POST') {
-        if (authorize && !(privatePreview && token)) throw new RequestError(501, 'L’aperçu de session partagée nécessite une origine privée configurée.');
+        if (authorize && !protectedLocalPreview && !(privatePreview && token)) throw new RequestError(501, 'L’aperçu de session partagée nécessite une origine privée configurée.');
         const input = await jsonBody(request);
         if (typeof input.id !== 'string') throw new RequestError(400, 'Version invalide.');
         const { release, outputDirectory } = await releases.verifyRelease(input.id);

@@ -30,6 +30,7 @@ export function remoteEditorialConfig(env: NodeJS.ProcessEnv, workspaceDirectory
     identity: { url: config.url, publishableKey: config.publishableKey, workspaceId: config.workspaceId, origin, resolveToken: backend.resolveToken },
     workspace: backend.workspace,
     previewOrigin,
+    visitorOrigin: env.DDAY_EDITORIAL_VISITOR_ORIGIN?.trim() || undefined,
     configurePublication: publicConfig ? (readRelease: (id: string) => Promise<PublicationFiles>) => {
       const staging = createVercelStaging({ ...publicConfig, readRelease, journalDirectory: join(workspaceDirectory, 'vercel-intents') });
       return createRemotePublication({

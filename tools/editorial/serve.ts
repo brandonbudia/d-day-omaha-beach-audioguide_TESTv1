@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createReadStream } from 'node:fs';
-import { lstat, realpath, stat } from 'node:fs/promises';
+import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -11,6 +11,7 @@ import { createEditorialApi, type EditorialPublisher, type EditorialPublicationR
 import { createEditorialIdentity } from './session';
 import { createRemotePreview } from './remote-preview';
 import { handleEditorialLanguages } from './language-api';
+import { createDemoIdentity } from './demo-identity';
 import { editorialPermission, type ResolveEditorialSession } from './access';
 import { ReleaseConflict, type CandidateBuilder } from './releases';
 
@@ -125,7 +126,11 @@ async function listen(server: ReturnType<typeof createServer>, port: number) {
   };
 }
 
-async function startPreview(output: string, filePaths: string[]) {
+export async function startEditorialPreview(output: string, filePaths: string[], options: {
+  port?: number;
+  signIn?: () => string | undefined;
+  authorize?: (request: IncomingMessage, origin: string) => ReturnType<ResolveEditorialSession>;
+} = {}) {
   const files = new Set(filePaths);
   let authority = '';
   const server = createServer((request, response) => {
@@ -142,14 +147,37 @@ async function startPreview(output: string, filePaths: string[]) {
     const key = path.slice(1);
     const file = files.has(key) ? key : /^\/(?:parcours\/?|(?:player|lecteur)\/?|stop\/\d{2}\/?|)$/.test(path) ? 'index.html' : null;
     if (!file) { response.writeHead(404).end(); return; }
-    void serveFile(request, response, output, file, outputTypes.get(extname(file)) ?? 'application/octet-stream').catch(() => {
+    async function handle(file: string) {
+      if (options.authorize) {
+        const session = await options.authorize(request, `http://${authority}`);
+        const allowed = editorialPermission(session, 'edit', 'museum');
+        if (allowed !== 200) { response.writeHead(allowed).end(); return; }
+        response.setHeader('Content-Security-Policy', "worker-src 'none'; frame-ancestors 'none'; base-uri 'self'");
+        if (file === 'sw.js') { response.writeHead(404).end(); return; }
+      }
+      if (file === 'index.html' && (options.signIn || options.authorize)) {
+        let html = await readFile(resolve(output, file), 'utf8');
+        if (options.signIn) {
+          const link = options.signIn();
+          if (!link) { response.writeHead(503).end(); return; }
+          if (!/^http:\/\/127\.0\.0\.1:[1-9]\d*\/connexion$/.test(link)) throw new Error('Destination locale invalide.');
+          html = html.replace('</head>', `<meta name="dday-editorial-demo" content="${link}"></head>`);
+        }
+        if (options.authorize) html = html.replace(/<script id="vite-plugin-pwa:register-sw" [^>]*><\/script>/, '');
+        response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': Buffer.byteLength(html) });
+        response.end(request.method === 'HEAD' ? undefined : html);
+        return;
+      }
+      await serveFile(request, response, output, file, outputTypes.get(extname(file)) ?? 'application/octet-stream');
+    }
+    void handle(file).catch(() => {
       if (response.headersSent || response.destroyed) response.destroy();
       else response.writeHead(500).end();
     });
   });
-  const local = await listen(server, 0);
-  authority = local.authority;
-  return local;
+  const local = await listen(server, options.port ?? 0);
+  authority = options.signIn ? `localhost:${new URL(local.origin).port}` : local.authority;
+  return { ...local, origin: `http://${authority}` };
 }
 
 async function sourceRevision() {
@@ -178,19 +206,30 @@ export async function startEditorialServer(port = 44209, options: {
   authorize?: ResolveEditorialSession;
   codeRevision?: string;
   publicationPollMs?: number;
+  demo?: { visitorOrigin: string };
   remote?: {
     identity: Parameters<typeof createEditorialIdentity>[0];
     workspace: (token: string) => RemoteEditorialWorkspace;
     previewOrigin?: string;
     publisher?: EditorialPublisher;
     configurePublication?: Parameters<typeof createEditorialApi>[0]['configurePublication'];
+    visitorOrigin?: string;
   };
 } = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new RangeError('Port éditorial invalide.');
-  const remote = options.remote;
+  const { remote, demo } = options;
+  if (demo && (process.env.NODE_ENV !== 'development' || remote || options.authorize || !options.workspaceDirectory ||
+      !/^http:\/\/localhost:[1-9]\d*$/.test(demo.visitorOrigin))) throw new Error('La démonstration exige le mode développement sur la boucle locale.');
   if (remote && (!options.workspaceDirectory || options.authorize)) throw new Error('L’atelier distant demande un dossier et une identité dédiés.');
   const identity = remote ? createEditorialIdentity(remote.identity) : null;
   const remoteOrigin = remote ? new URL(remote.identity.origin) : null;
+  const visitor = remote?.visitorOrigin ? new URL(remote.visitorOrigin) : null;
+  if (visitor && (visitor.protocol !== 'https:' || remote?.visitorOrigin !== visitor.origin || visitor.hostname === remoteOrigin?.hostname)) {
+    throw new Error('L’adresse publique doit être une origine HTTPS distincte.');
+  }
+  const visitorUrl = demo ? `${demo.visitorOrigin}/` : visitor?.href;
+  let demoIdentity: ReturnType<typeof createDemoIdentity> | undefined;
+  const authorizeDemo: ResolveEditorialSession | undefined = demo ? async (request) => demoIdentity?.authorize(request) ?? null : undefined;
   const privatePreview = remote?.previewOrigin && remoteOrigin
     ? createRemotePreview(remote.previewOrigin, remoteOrigin, remote.identity.workspaceId, remote.identity.resolveToken) : null;
   const [editorRoot, publicRoot] = await Promise.all([realpath(toolDirectory), realpath(publicDirectory)]);
@@ -206,7 +245,8 @@ export async function startEditorialServer(port = 44209, options: {
       return revision;
     },
     build: options.build ?? (async (input) => (await import('./candidate-build')).buildEditorialCandidate(input)),
-    authorize: identity?.authorize ?? options.authorize,
+    authorize: identity?.authorize ?? authorizeDemo ?? options.authorize,
+    demo: !!demo, visitorUrl, protectedLocalPreview: !!demo,
     workspaceId: remote?.identity.workspaceId,
     remoteWorkspace: remote?.workspace,
     privatePreview: privatePreview?.createLink,
@@ -224,7 +264,9 @@ export async function startEditorialServer(port = 44209, options: {
         }
         preview = (async () => {
           if (old) await (await old).close();
-          return startPreview(output, files);
+          return startEditorialPreview(output, files, {
+            authorize: demo ? async (request, origin) => demoIdentity?.authorizePreview(request, origin) ?? null : undefined,
+          });
         })();
         previews.set(id, preview);
         void preview.catch(() => { if (previews.get(id) === preview) previews.delete(id); });
@@ -260,15 +302,22 @@ export async function startEditorialServer(port = 44209, options: {
         const storageOrigin = new URL(remote.identity.url).origin;
         response.setHeader('Content-Security-Policy', securityHeaders['Content-Security-Policy'].replace("connect-src 'self'", `connect-src 'self' ${storageOrigin}`));
         response.setHeader('Strict-Transport-Security', 'max-age=31536000');
-        if (await identity.handle(request, response)) return;
+      }
+      const activeIdentity = identity ?? demoIdentity;
+      if (activeIdentity) {
+        if (request.method === 'GET' && request.url === '/api/session/context') {
+          response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ mode: demo ? 'demo' : 'email', visitorUrl }));
+          return;
+        }
+        if (await activeIdentity.handle(request, response)) return;
         const path = request.url?.split('?')[0] ?? '';
         const connection = connectionRoutes.get(path);
         if (connection && (request.method === 'GET' || request.method === 'HEAD')) {
           return await serveFile(request, response, editorRoot, connection.file, connection.mime);
         }
         if (!path.startsWith('/api/') && path !== '/editor.css') {
-          const session = await identity.authorize(request);
-          const allowed = editorialPermission(session, 'edit', remote.identity.workspaceId);
+          const session = await activeIdentity.authorize(request);
+          const allowed = editorialPermission(session, 'edit', remote?.identity.workspaceId ?? 'museum');
           if (allowed === 401 && path === '/') { response.writeHead(303, { Location: '/connexion' }).end(); return; }
           if (allowed !== 200) { response.writeHead(allowed).end(); return; }
         }
@@ -310,6 +359,7 @@ export async function startEditorialServer(port = 44209, options: {
   });
   const local = await listen(server, port);
   authority = local.authority;
+  if (demo) demoIdentity = createDemoIdentity({ origin: local.origin });
   let processing: Promise<unknown> | undefined;
   const timer = runner ? setInterval(() => {
     if (processing || !runner) return;

@@ -537,7 +537,7 @@ $('sign-out').addEventListener('click', async () => {
   try {
     await api('session/logout', 'POST');
     localChanges = false;
-    window.location.replace('/connexion');
+    window.location.replace(studio.visitorUrl ?? '/connexion');
   } catch (error) { status(error.message, true); }
 });
 
@@ -636,8 +636,9 @@ try {
       if (workspace.draft) draft = validateDraft(workspace.draft, catalog);
       $('publication').hidden = false;
       $('storage-status').textContent = workspace.draft ? `Brouillon enregistré ${storagePlace()}.` : 'Enregistrez un premier brouillon pour le vérifier.';
+      if (workspace.remote || workspace.demo) $('sign-out').hidden = false;
+      $('editorial-demo').hidden = !workspace.demo;
       if (workspace.remote) {
-        $('sign-out').hidden = false;
         $('publication-label').textContent = 'Brouillon partagé et versions';
         $('draft-state').textContent = 'Brouillon partagé du musée';
         $('version-heading').textContent = 'Aperçu et publication';

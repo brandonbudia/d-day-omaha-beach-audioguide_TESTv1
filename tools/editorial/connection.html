@@ -16,7 +16,16 @@
     </header>
     <main class="workspace">
       <div class="publication connection-panel">
-        <form id="email-form">
+        <p class="muted" id="connection-demo" hidden>Mode démonstration locale</p>
+        <form id="demo-form" hidden>
+          <label for="demo-user">Identifiant</label>
+          <input type="text" id="demo-user" autocomplete="off" maxlength="64" required>
+          <label for="demo-password">Mot de passe</label>
+          <input type="password" id="demo-password" autocomplete="off" maxlength="64" required>
+          <button type="button" id="password-toggle" aria-controls="demo-password">Afficher le mot de passe</button>
+          <button type="submit" class="primary">Se connecter</button>
+        </form>
+        <form id="email-form" hidden>
           <label for="email">Adresse e-mail professionnelle</label>
           <input type="email" id="email" autocomplete="email" maxlength="254" required>
           <button type="submit" class="primary">Recevoir un code</button>
@@ -26,10 +35,12 @@
           <input type="text" id="code" inputmode="numeric" autocomplete="one-time-code" minlength="6" maxlength="10" pattern="[0-9]{6,10}" required>
           <div class="transfer">
             <button type="submit" class="primary">Se connecter</button>
+            <button type="button" id="resend-code">Renvoyer un code</button>
             <button type="button" id="change-email">Changer d’adresse</button>
           </div>
         </form>
-        <p id="connection-status" role="status" aria-live="polite">Utilisez votre adresse autorisée pour l’atelier.</p>
+        <p id="connection-status" role="status" aria-live="polite">Vérification de l’accès…</p>
+        <a class="connection-return" id="connection-return" rel="noreferrer" hidden>Retour à l’audioguide</a>
       </div>
     </main>
   </body>
