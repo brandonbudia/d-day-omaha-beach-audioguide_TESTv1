@@ -146,6 +146,11 @@ export function createSupabaseEditorial(config: SupabaseConfig) {
     return { subject: trusted.p_subject, workspace: workspaceId, role, expiresAt: Date.parse(trusted.p_expires_at) };
   }
 
+  async function canPublish(subject: string) {
+    if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(subject)) return false;
+    return (await rpc('can_publish', { p_workspace: workspaceId, p_subject: subject })).allowed === true;
+  }
+
   function workspace(token: string) {
     async function owner() {
       const trusted = await authenticate(token);
@@ -258,5 +263,5 @@ export function createSupabaseEditorial(config: SupabaseConfig) {
     };
   }
 
-  return { resolveToken, workspace };
+  return { resolveToken, workspace, canPublish };
 }

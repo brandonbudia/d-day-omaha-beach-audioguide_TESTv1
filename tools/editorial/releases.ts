@@ -190,12 +190,12 @@ export async function createEditorialReleases(directory: string, {
       versions.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       return { active, versions, unreadable };
     },
-    async prepare(draft: EditorialDraft) {
+    async prepare(draft: EditorialDraft, publicPredecessor?: string | null) {
       return exclusive(async () => {
         const report = await validate(draft);
         if (report.errors.length) throw new ReleaseInvalid(report.errors.join(' '));
         const codeRevision = await getCodeRevision();
-        const active = await readActive();
+        const active = publicPredecessor === undefined ? await readActive() : publicPredecessor;
         const previousOutputDirectory = active ? (await verifyRelease(active)).outputDirectory : undefined;
         const id = toHash(JSON.stringify({ draft, codeRevision, ...(previousOutputDirectory ? { previous: active } : {}) }));
         if (await lstat(join(root, id)).catch((error) => { if (errorCode(error) !== 'ENOENT') throw error; })) {

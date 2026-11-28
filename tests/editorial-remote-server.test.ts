@@ -9,6 +9,7 @@ import { editorialCatalog } from '../tools/editorial/catalogue';
 import { createDraft } from '../tools/editorial/draft.mjs';
 import { startEditorialServer } from '../tools/editorial/serve';
 import { EditorialDraftConflict } from '../tools/editorial/workspace';
+import { createRemotePublication, type RemoteArtifact, type RemotePublicationState } from '../tools/editorial/remote-publication';
 
 test('the authenticated atelier isolates the editor, verifies each request and persists a shared draft', async () => {
   const temp = await realpath(tmpdir());
@@ -20,6 +21,9 @@ test('the authenticated atelier isolates the editor, verifies each request and p
   let role: 'editor' | 'administrator' | undefined = 'editor';
   let jwtActive = true;
   let saved: Awaited<ReturnType<RemoteEditorialWorkspace['readDraft']>> = { draft: null, revision: null };
+  let publication: RemotePublicationState = { active: null, generation: 0, jobs: [], revision: 0 };
+  let deployed: RemoteArtifact | null = null;
+  let writes = 0;
   const calls: string[] = [];
   const remoteWorkspace: RemoteEditorialWorkspace = {
     readDraft: async () => saved,
@@ -34,7 +38,7 @@ test('the authenticated atelier isolates the editor, verifies each request and p
   };
   try {
     const server = await startEditorialServer(0, {
-      workspaceDirectory: directory, codeRevision: 'fixture',
+      workspaceDirectory: directory, codeRevision: 'fixture', publicationPollMs: 20,
       async build({ outputDirectory, draft }) {
         await mkdir(outputDirectory);
         await Promise.all([
@@ -45,6 +49,26 @@ test('the authenticated atelier isolates the editor, verifies each request and p
       },
       remote: {
         previewOrigin,
+        configurePublication: (readRelease) => createRemotePublication({
+          workspace: 'museum', canActivate: async (subject) => subject === 'staff' && role === 'administrator',
+          store: {
+            async read() { return structuredClone(publication); },
+            async compareAndSwap(expected, next) {
+              if (publication.revision !== expected) return false;
+              publication = structuredClone(next);
+              return true;
+            },
+          },
+          provider: {
+            async prepare(releaseId) {
+              assert.equal((await readRelease(releaseId)).files.length, 3);
+              return { releaseId, deploymentId: `dpl_${releaseId.slice(0, 6)}`, artifactSha256: revision };
+            },
+            async verifyCandidate() { return true; },
+            async readActive() { return deployed; },
+            async activate(candidate) { deployed = candidate; writes++; if (writes === 1) throw new Error('Acknowledgment lost after mutation'); },
+          },
+        }),
         identity: {
           url: 'https://identity.example.test', publishableKey: 'fixture', workspaceId: 'museum', origin: adminOrigin,
           resolveToken: async (value) => value === token && jwtActive ? { subject: 'staff', workspace: 'museum', role, expiresAt: Date.now() + 30_000 } : null,
@@ -135,7 +159,26 @@ test('the authenticated atelier isolates the editor, verifies each request and p
       assert.equal((await send('/sw.js', { ...previewRequest, cookie: previewCookie })).status, 404);
       assert.equal((await send('/api/activate', { cookie, method: 'POST', data: {} })).status, 403);
       role = 'administrator';
-      assert.equal((await send('/api/activate', { cookie, method: 'POST', data: {} })).status, 501);
+      const publish = async (releaseId: string, active: string | null, generation: number, kind: 'publish' | 'restore') => {
+        const response = await send('/api/activate', { cookie, method: 'POST', data: { id: releaseId, active, generation, kind, key: `operation-${generation}` } });
+        assert.equal(response.status, 202);
+        assert.equal((await response.json()).status, 'queued');
+        for (let i = 0; i < 60; i++) {
+          const latest = (await (await send('/api/studio', { cookie })).json()).publication;
+          if (latest.active?.releaseId === releaseId) return latest.jobs.at(-1).status;
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+        throw new Error('publication did not complete');
+      };
+      assert.equal(await publish(id, null, 0, 'publish'), 'published');
+      // The mock needs a fresh CAS revision for the next candidate.
+      saved = { revision: null, draft: null };
+      draft.stations[0].title = 'Deuxième candidat';
+      assert.equal((await send('/api/draft', { cookie, method: 'PUT', data: { draft, revision: null } })).status, 200);
+      const second = await (await send('/api/prepare', { cookie, method: 'POST', data: { revision } })).json();
+      assert.equal(await publish(second.id, id, 1, 'publish'), 'published');
+      assert.equal(await publish(id, second.id, 2, 'restore'), 'restored');
+      assert.equal(writes, 3);
       role = undefined;
       assert.equal((await send('/api/studio', { cookie })).status, 403);
       const logout = await send('/api/session/logout', { cookie, method: 'POST' });

@@ -8,8 +8,10 @@ import { createEditorialWorkspace, EditorialDraftConflict, EditorialWorkspaceBus
 import { editorialSessionToken } from './session';
 import { RemotePublicationAccessError, RemotePublicationConflict, RemotePublicationInvalid, type createRemotePublication } from './remote-publication';
 import { SupabaseEditorialError } from './supabase';
+import type { PublicationFiles } from './vercel-staging';
 
 export type EditorialPublisher = Pick<ReturnType<typeof createRemotePublication>, 'read' | 'request' | 'cancel'>;
+export type EditorialPublicationRunner = EditorialPublisher & Pick<ReturnType<typeof createRemotePublication>, 'step'>;
 
 const mediaLimit = 30 * 1024 * 1024;
 
@@ -58,7 +60,8 @@ function revision(value: unknown) {
 }
 
 export async function createEditorialApi({
-  directory, catalog, build, getCodeRevision, authorize, workspaceId = 'museum', preview, privatePreview, serveMedia, remoteWorkspace, publisher,
+  directory, catalog, build, getCodeRevision, authorize, workspaceId = 'museum', preview, privatePreview, serveMedia, remoteWorkspace,
+  publisher: injectedPublisher, configurePublication, onPublicationRunner,
 }: {
   directory: string;
   catalog: Parameters<typeof validateDraft>[1];
@@ -68,6 +71,8 @@ export async function createEditorialApi({
   workspaceId?: string;
   remoteWorkspace?: (token: string) => RemoteEditorialWorkspace;
   publisher?: EditorialPublisher;
+  configurePublication?: (readRelease: (id: string) => Promise<PublicationFiles>) => EditorialPublicationRunner;
+  onPublicationRunner?: (runner: EditorialPublicationRunner) => void;
   preview: (id: string, output: string, files: string[]) => Promise<string>;
   privatePreview?: (token: string, output: string, files: string[]) => string;
   serveMedia: (request: IncomingMessage, response: ServerResponse, path: string, mime: string) => Promise<void>;
@@ -77,6 +82,12 @@ export async function createEditorialApi({
   const releases = await createEditorialReleases(directory, {
     build, getCodeRevision, lookupMedia: workspace.getMediaPath,
   });
+  const runner = configurePublication?.(async (id) => {
+    const { release, outputDirectory } = await releases.verifyRelease(id);
+    return { outputDirectory, files: release.files };
+  });
+  if (runner) onPublicationRunner?.(runner);
+  const publisher = runner ?? injectedPublisher;
   let uploading = false;
 
   const checkedDraft = (raw: unknown): EditorialDraft => {
@@ -150,7 +161,8 @@ export async function createEditorialApi({
         const draft = await readCurrent(store, input.revision);
         if (remote) await stageRemoteMedia(remote, draft);
         if (path === '/api/validate') return json(response, 200, await releases.validate(draft));
-        return json(response, 200, { id: await releases.prepare(draft) });
+        const publicPredecessor = remote && publisher ? (await publisher.read(session)).active?.releaseId ?? null : undefined;
+        return json(response, 200, { id: await releases.prepare(draft, publicPredecessor) });
       }
       if (path === '/api/activate' && method === 'POST') {
         if (remote && !publisher) throw new RequestError(501, 'La publication distante nécessite une destination activée.');

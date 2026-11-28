@@ -7,7 +7,7 @@ import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from '
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { editorialCatalog } from './catalogue';
-import { createEditorialApi, type EditorialPublisher, type RemoteEditorialWorkspace } from './editorial-api';
+import { createEditorialApi, type EditorialPublisher, type EditorialPublicationRunner, type RemoteEditorialWorkspace } from './editorial-api';
 import { createEditorialIdentity } from './session';
 import { createRemotePreview } from './remote-preview';
 import { editorialPermission, type ResolveEditorialSession } from './access';
@@ -176,11 +176,13 @@ export async function startEditorialServer(port = 44209, options: {
   build?: CandidateBuilder;
   authorize?: ResolveEditorialSession;
   codeRevision?: string;
+  publicationPollMs?: number;
   remote?: {
     identity: Parameters<typeof createEditorialIdentity>[0];
     workspace: (token: string) => RemoteEditorialWorkspace;
     previewOrigin?: string;
     publisher?: EditorialPublisher;
+    configurePublication?: Parameters<typeof createEditorialApi>[0]['configurePublication'];
   };
 } = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new RangeError('Port éditorial invalide.');
@@ -192,6 +194,7 @@ export async function startEditorialServer(port = 44209, options: {
     ? createRemotePreview(remote.previewOrigin, remoteOrigin, remote.identity.workspaceId, remote.identity.resolveToken) : null;
   const [editorRoot, publicRoot] = await Promise.all([realpath(toolDirectory), realpath(publicDirectory)]);
   const previews = new Map<string, Promise<LocalServer>>();
+  let runner: EditorialPublicationRunner | undefined;
   const startingRevision = options.workspaceDirectory ? options.codeRevision ?? await sourceRevision() : '';
   const api = options.workspaceDirectory ? await createEditorialApi({
     directory: options.workspaceDirectory,
@@ -207,6 +210,8 @@ export async function startEditorialServer(port = 44209, options: {
     remoteWorkspace: remote?.workspace,
     privatePreview: privatePreview?.createLink,
     publisher: remote?.publisher,
+    configurePublication: remote?.configurePublication,
+    onPublicationRunner: (publication) => { runner = publication; },
     preview: async (id, output, files) => {
       let preview = previews.get(id);
       if (!preview) {
@@ -301,9 +306,17 @@ export async function startEditorialServer(port = 44209, options: {
   });
   const local = await listen(server, port);
   authority = local.authority;
+  let processing: Promise<unknown> | undefined;
+  const timer = runner ? setInterval(() => {
+    if (processing || !runner) return;
+    processing = runner.step().catch(() => undefined).finally(() => { processing = undefined; });
+  }, options.publicationPollMs ?? 5000) : undefined;
   return {
     origin: local.origin,
-    async close() { await Promise.all([local.close(), ...[...previews.values()].map(async (preview) => (await preview).close())]); },
+    async close() {
+      clearInterval(timer);
+      await Promise.all([processing, local.close(), ...[...previews.values()].map(async (preview) => (await preview).close())]);
+    },
   };
 }
 
@@ -312,7 +325,10 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   if (args.length && (args.length !== 2 || !['--workspace', '--remote'].includes(args[0]) || !isAbsolute(args[1]))) {
     throw new Error('Indiquez un dossier éditorial absolu avec --workspace ou --remote, ou laissez la commande sans argument.');
   }
-  const remote = args[0] === '--remote' ? (await import('./remote-config')).remoteEditorialConfig(process.env) : undefined;
-  const { origin } = await startEditorialServer(44209, { workspaceDirectory: args[1], remote });
-  process.stdout.write(`Éditeur local : ${origin}/\n`);
+  const remote = args[0] === '--remote' ? (await import('./remote-config')).remoteEditorialConfig(process.env, args[1]) : undefined;
+  const running = await startEditorialServer(44209, { workspaceDirectory: args[1], remote });
+  const stop = () => { void running.close().catch(() => { process.exitCode = 1; }); };
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+  process.stdout.write(`Éditeur : ${remote?.identity.origin ?? running.origin}/\n`);
 }

@@ -74,12 +74,13 @@ function isArtifact(input: unknown): input is RemoteArtifact {
     typeof deploymentId === 'string' && identifier.test(deploymentId);
 }
 
-export function createRemotePublication({ workspace, store, provider, canActivate, now = Date.now }: {
+export function createRemotePublication({ workspace, store, provider, canActivate, now = Date.now, buildLeaseMs = 120_000 }: {
   workspace: string;
   store: RemotePublicationStore;
   provider: RemoteDeploymentProvider;
   canActivate: (subject: string) => Promise<boolean>;
   now?: () => number;
+  buildLeaseMs?: number;
 }) {
   function authorize(session: EditorialSession | null, action: 'edit' | 'activate') {
     const result = editorialPermission(session, action, workspace, now());
@@ -162,7 +163,7 @@ export function createRemotePublication({ workspace, store, provider, canActivat
       const state = await store.read();
       const job = state.jobs.find((item) => !finalStatuses.has(item.status));
       if (!job || (job.lease && job.lease.expiresAt > now())) return null;
-      const claimed = { ...job, lease: { token: randomUUID(), expiresAt: now() + 120_000 } };
+      const claimed = { ...job, lease: { token: randomUUID(), expiresAt: now() + (job.status === 'building' ? buildLeaseMs : 120_000) } };
       if (!await cas(state, { ...state, jobs: state.jobs.map((item) => item.id === job.id ? claimed : item) })) return null;
       const finish = (changes: Partial<RemotePublicationJob>, activated?: RemoteArtifact) =>
         transition(claimed, { issue: undefined, ...changes, lease: undefined }, activated);
@@ -170,6 +171,8 @@ export function createRemotePublication({ workspace, store, provider, canActivat
       try {
         if (job.status === 'queued') return await finish({ status: 'building' });
         if (job.status === 'building') {
+          if (now() - Date.parse(job.approvedAt) >= 40 * 60_000) return await finish({ status: 'failed', issue: 'provider-unavailable' });
+          if (!await canActivate(job.approvedBy)) return await finish({ status: 'failed', issue: 'approval-lost' });
           const candidate = job.kind === 'restore'
             ? state.jobs.find((old) => old.releaseId === job.releaseId && (old.status === 'published' || old.status === 'restored'))?.candidate
             : await provider.prepare(job.releaseId, job.id);
@@ -278,7 +281,7 @@ export function createSupabasePublicationStore({ origin, serviceKey, workspace, 
 
 export const RELEASE_PROOF_PATH = '/dday-release.json';
 
-export function createVercelPublicationProvider({ projectId, teamId, publicOrigin, token, activationEnabled = false,
+export function createVercelPublicationProvider({ projectId, teamId, publicOrigin, token, activationEnabled = false, baselineDeploymentId,
   resolveDeployment, verifyArtifact, fetch: fetcher = fetch,
 }: {
   projectId: string;
@@ -286,13 +289,15 @@ export function createVercelPublicationProvider({ projectId, teamId, publicOrigi
   publicOrigin: string;
   token: string;
   activationEnabled?: boolean;
+  baselineDeploymentId?: string;
   resolveDeployment: RemoteDeploymentProvider['prepare'];
   verifyArtifact: (candidate: RemoteArtifact) => Promise<boolean>;
   fetch?: typeof fetch;
 }): RemoteDeploymentProvider {
   const origin = httpsOrigin(publicOrigin);
   const domain = origin.hostname;
-  if (!/^prj_[a-zA-Z0-9]+$/.test(projectId) || (teamId && !/^team_[a-zA-Z0-9]+$/.test(teamId)) || !token || /\s/.test(token)) {
+  if (!/^prj_[a-zA-Z0-9]+$/.test(projectId) || (teamId && !/^team_[a-zA-Z0-9]+$/.test(teamId)) ||
+      (baselineDeploymentId && !/^dpl_[a-zA-Z0-9]+$/.test(baselineDeploymentId)) || !token || /\s/.test(token)) {
     throw new RemotePublicationInvalid('La configuration du déploiement est invalide.');
   }
   // The URL and credentials are fixed in server configuration. Drafts supply no origin, token or path.
@@ -327,6 +332,7 @@ export function createVercelPublicationProvider({ projectId, teamId, publicOrigi
       const alias = await response.json();
       if (alias.alias !== domain || alias.projectId !== projectId || alias.redirect || typeof alias.deploymentId !== 'string' ||
           !/^dpl_[a-zA-Z0-9]+$/.test(alias.deploymentId)) throw new Error('Le domaine actif ne correspond pas au projet configuré.');
+      if (alias.deploymentId === baselineDeploymentId) return null;
       const proofUrl = new URL(RELEASE_PROOF_PATH, origin);
       proofUrl.searchParams.set('check', randomUUID());
       const proof = await fetcher(proofUrl, {
@@ -335,7 +341,7 @@ export function createVercelPublicationProvider({ projectId, teamId, publicOrigi
       if (!proof.ok || !proof.headers.get('content-type')?.includes('application/json')) throw new Error('La preuve de version publique est indisponible.');
       const { releaseId, artifactSha256 } = await proof.json();
       const candidate = { releaseId, artifactSha256, deploymentId: alias.deploymentId };
-      if (!isArtifact(candidate)) throw new Error('La preuve de version publique est invalide.');
+      if (!isArtifact(candidate) || !await ownedReadyDeployment(candidate)) throw new Error('La preuve de version publique est invalide.');
       return candidate;
     },
     async activate(candidate) {
