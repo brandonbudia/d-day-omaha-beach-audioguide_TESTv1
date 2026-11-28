@@ -5,6 +5,7 @@ import { visualLabel } from '../i18n/visualLabels';
 import { audioPlayer } from '../audio/audioStore';
 import { useInterfacePreferences } from '../hooks/useInterfacePreferences';
 import { BrandLogo } from './BrandLogo';
+import { EditorialSignIn } from './EditorialSignIn';
 
 interface HeaderProps {
   title: string;
@@ -74,6 +75,7 @@ export const Header: React.FC<HeaderProps> = ({ title, onGoHome }) => {
           <button type="button" onClick={() => toggle('largeText')} className="museum-icon-button" aria-label={t('font_size', currentLang)} title={t('font_size', currentLang)} aria-pressed={isLargeText}>
             <Type size={21} aria-hidden="true" />
           </button>
+          <EditorialSignIn language={currentLang} />
         </div>
       </div>
     </header>

@@ -1,5 +1,7 @@
 # Atelier éditorial local de TESTv1
 
+Le [guide du musée](GUIDE-MUSEE.md) décrit la préparation, l’aperçu, l’activation locale et la restauration. Le [guide propriétaire](GUIDE-PROPRIETAIRE.md) explique l’installation locale et l’accès distant à préparer. Les étapes ci-dessous décrivent aussi le mode d’origine, sans dossier de travail serveur.
+
 ## Ouvrir l’atelier
 
 Depuis la racine de TESTv1, avec les dépendances du projet déjà disponibles, lancer `node --import tsx tools/editorial/serve.ts`, puis ouvrir [l’atelier dans Chrome](http://127.0.0.1:44209/). La commande écoute sur la boucle locale. Elle se termine avec `Ctrl+C`.
