@@ -1,5 +1,6 @@
 import { addStation, createDraft, LANGUAGES, MAX_DRAFT_BYTES, moveStation, STATION_FIELDS, summarizeDraft, validateDraft } from './draft.mjs';
 import { inspectMedia } from './media.mjs';
+import { setupLanguageEditor } from './language-editor.mjs';
 
 const $ = (id) => document.getElementById(id);
 const form = $('station-form');
@@ -34,7 +35,7 @@ function hasUnsavedEdits() {
 }
 
 function canLeave() {
-  return !hasUnsavedEdits() || window.confirm('Quitter les modifications non enregistrées de cette station ?');
+  return (!hasUnsavedEdits() || window.confirm('Quitter les modifications non enregistrées de cette station ?')) && languages.askLeave();
 }
 
 async function api(path, method = 'GET', value) {
@@ -131,6 +132,7 @@ function render() {
   $('changes').textContent = '';
   renderPreview();
   renderMedia();
+  languages.refresh();
 }
 
 function renderList() {
@@ -196,6 +198,8 @@ function renderMedia() {
   if (source && audio.getAttribute('src') !== source) audio.src = source;
   if (!source && audio.hasAttribute('src')) { audio.removeAttribute('src'); audio.load(); }
   audio.hidden = !source;
+  $('inspect-audio').hidden = !studio || !proposedAudio || !candidate;
+  $('inspect-audio-result').textContent = '';
   const item = (content) => {
     const node = document.createElement('li');
     node.textContent = content;
@@ -220,8 +224,8 @@ function renderMedia() {
       remove.textContent = 'Retirer';
       remove.setAttribute('aria-label', `Retirer la proposition ${category}`);
       remove.addEventListener('click', () => {
-        if (hasUnsavedEdits()) {
-          status('Enregistrez d’abord les modifications de la station.', true);
+        if (hasUnsavedEdits() || languages.dirty()) {
+          status('Enregistrez d’abord les modifications de la station et de ses contenus par langue.', true);
           return;
         }
         removeProposalUrl(selected, proposal);
@@ -242,7 +246,7 @@ function removeProposalUrl(id, proposal) {
 }
 
 window.addEventListener('beforeunload', (event) => {
-  if (draft && (hasUnsavedEdits() || localChanges)) event.preventDefault();
+  if (draft && (hasUnsavedEdits() || languages.dirty() || localChanges)) event.preventDefault();
 });
 
 function selectStation(id) {
@@ -311,10 +315,25 @@ for (const [id, offset] of [['up', -1], ['down', 1]]) {
   });
 }
 $('audio-language').addEventListener('change', renderMedia);
+$('inspect-audio').addEventListener('click', async (event) => {
+  const button = event.currentTarget;
+  const id = selected;
+  const language = $('audio-language').value;
+  const proposal = currentStation()?.media.find((item) => item.kind === 'audio' && item.language === language);
+  if (!proposal) return;
+  button.disabled = true;
+  $('inspect-audio-result').textContent = 'Décodage du MP3 en cours…';
+  try {
+    const result = await api('media/inspect-audio', 'POST', { sha256: proposal.sha256 });
+    if (id !== selected || $('audio-language').value !== language) return;
+    $('inspect-audio-result').textContent = `Durée décodée · ${result.durationSeconds.toLocaleString('fr', { maximumFractionDigits: 3 })} s · SHA-256 vérifié.`;
+  } catch (error) { if (id === selected && $('audio-language').value === language) $('inspect-audio-result').textContent = error.message; }
+  finally { button.disabled = false; }
+});
 $('media-kind').addEventListener('change', syncMediaInput);
 $('media-form').addEventListener('submit', async (event) => {
   event.preventDefault();
-  if (hasUnsavedEdits()) {
+  if (hasUnsavedEdits() || languages.dirty()) {
     status('Enregistrez d’abord les modifications de la station.', true);
     return;
   }
@@ -330,7 +349,7 @@ $('media-form').addEventListener('submit', async (event) => {
     const media = studio ? await uploadMedia(file, kind) : await inspectMedia(file, kind);
     const next = structuredClone(draft);
     const station = next.stations.find((item) => item.id === id);
-    if (!station || station.archived || id !== selected || $('media-file').files[0] !== file || hasUnsavedEdits()) {
+    if (!station || station.archived || id !== selected || $('media-file').files[0] !== file || hasUnsavedEdits() || languages.dirty()) {
       throw new Error('La station a changé pendant la vérification. Sélectionnez de nouveau le fichier.');
     }
     const previous = station.media.find((item) => item.kind === kind && item.language === language);
@@ -384,6 +403,7 @@ $('draft-file').addEventListener('change', async (event) => {
     $('media-form').reset();
     syncMediaInput();
     updateDraft(next, 'Brouillon ouvert et validé.');
+    languages.refresh(true);
   } catch (error) { status(`Impossible d’ouvrir le brouillon. ${error.message}`, true); }
 });
 $('export').addEventListener('click', () => {
@@ -482,7 +502,7 @@ async function refreshVersions(preferred) {
 }
 
 async function publicationAction(work) {
-  if (hasUnsavedEdits()) { publishStatus('Enregistrez la station avant de continuer.', true); return; }
+  if (hasUnsavedEdits() || languages.dirty()) { publishStatus('Enregistrez la station ou son contenu par langue avant de continuer.', true); return; }
   publicationBusy = true;
   $('preview-link').hidden = true;
   renderPublication();
@@ -508,16 +528,42 @@ $('reload-draft').addEventListener('click', () => {
     $('storage-status').textContent = `Brouillon relu ${storagePlace()}.`;
     displayVersions();
     render();
+    languages.refresh(true);
   });
 });
 
 $('sign-out').addEventListener('click', async () => {
-  if ((hasUnsavedEdits() || localChanges || pendingSaves) && !window.confirm('Des saisies peuvent être perdues. Se déconnecter ?')) return;
+  if ((hasUnsavedEdits() || languages.dirty() || localChanges || pendingSaves) && !window.confirm('Des saisies peuvent être perdues. Se déconnecter ?')) return;
   try {
     await api('session/logout', 'POST');
     localChanges = false;
     window.location.replace('/connexion');
   } catch (error) { status(error.message, true); }
+});
+
+const languages = setupLanguageEditor({
+  api,
+  getContext(language) {
+    const station = currentStation();
+    if (!station) return null;
+    const original = baseline.get(station.id);
+    const publishedAudio = original?.audio.find((track) => track.language === language);
+    const proposal = station.media.find((item) => item.kind === 'audio' && item.language === language);
+    const mediaUrl = proposal ? proposalUrl(station.id, proposal) : publishedAudio?.status !== 'unavailable' ? publishedAudio?.url : '';
+    return { station, original, language, publishedAudio, proposal, mediaUrl, studio: !!studio,
+      sha256: proposal?.sha256 ?? (publishedAudio?.status === 'ready' ? publishedAudio.sha256 : ''), corpusRevision: catalog.revision };
+  },
+  save(id, kind, language, value) {
+    try {
+      if (hasUnsavedEdits()) throw new Error('Enregistrez les champs de la station avant son contenu par langue.');
+      const next = structuredClone(draft);
+      const station = next.stations.find((item) => item.id === id);
+      if (!station || station.archived) throw new Error('Cette station est archivée ou indisponible.');
+      (station[kind] ??= {})[language] = value;
+      updateDraft(next, 'Contenu par langue enregistré dans le brouillon.');
+      return true;
+    } catch (error) { status(error.message, true); return false; }
+  },
 });
 $('validate-draft').addEventListener('click', () => publicationAction(async () => {
   publishStatus('Vérification en cours…');

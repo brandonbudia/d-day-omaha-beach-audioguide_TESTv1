@@ -13,6 +13,14 @@
 .connection-panel { max-width: 32rem; margin-inline: auto; padding: 1.5rem; }
 .connection-panel form:not([hidden]) { display: grid; gap: .75rem; justify-items: start; }
 .connection-panel input { width: 100%; }
+.language-reference { overflow-wrap: anywhere; white-space: pre-line; }
+.transcript-row { border: 1px solid var(--line); margin: 0 0 .75rem; padding: .75rem; min-inline-size: 0; }
+.transcript-row legend { font-weight: 650; }
+.transcript-row textarea, #transcript-reference { width: 100%; }
+.transcript-bounds input { max-width: 9rem; }
+#transcript-audio { display: block; width: min(100%, 34rem); margin-block: .5rem; }
+#transcript-player, #transcript-panel, #translation-form, #alignment-panel { margin-block: 1rem; }
+#transcript-status[data-error] { color: #8b331d; }
 *, *::before, *::after { box-sizing: border-box; }
 body { margin: 0; }
 [hidden] { display: none !important; }

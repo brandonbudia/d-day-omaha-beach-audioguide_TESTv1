@@ -117,6 +117,8 @@
               <select id="audio-language"></select>
               <p id="audio-facts" class="muted"></p>
               <audio id="audio-preview" controls preload="none" hidden></audio>
+              <button type="button" id="inspect-audio" hidden>Vérifier la durée et l’empreinte</button>
+              <p id="inspect-audio-result" class="muted" role="status"></p>
               <ul id="credits"></ul>
             </div>
             <form id="media-form">
@@ -129,6 +131,60 @@
             </form>
           </div>
           <ul class="proposed" id="proposed"></ul>
+        </details>
+        <details class="media" id="language-panel">
+          <summary>Langues et transcriptions</summary>
+          <label for="editor-language">Langue à éditer</label>
+          <select id="editor-language"></select>
+          <p id="language-availability" class="muted" role="status"></p>
+          <form id="translation-form" hidden>
+            <h3>Traduction de la fiche</h3>
+            <p class="muted">Traduction éditoriale. Le texte français sert de référence.</p>
+            <div id="translation-fields" class="fields"></div>
+            <div class="form-actions">
+              <label>État de la traduction<select id="translation-review"><option value="draft">Brouillon</option><option value="review">À vérifier</option><option value="validated">Validé pour la prochaine version</option></select></label>
+              <button type="submit" class="primary">Enregistrer la traduction</button>
+            </div>
+          </form>
+          <section id="transcript-panel" aria-labelledby="transcript-heading">
+            <h3 id="transcript-heading">Transcription</h3>
+            <p id="transcript-identity" class="muted"></p>
+            <div class="transfer">
+              <button type="button" id="transcript-original" hidden>Charger le texte d’origine</button>
+              <button type="button" id="transcript-undo">Annuler la dernière modification</button>
+            </div>
+            <div id="transcript-player" hidden>
+              <audio id="transcript-audio" controls preload="none"></audio>
+              <div class="transfer">
+                <label>Vitesse d’écoute<input id="transcript-speed" type="number" min="0.50" max="3.00" step="0.05" value="1.00"></label>
+                <label>Aller à (secondes)<input id="transcript-position" type="number" min="0" step="0.01"></label>
+                <button type="button" id="transcript-seek">Aller à la position</button>
+              </div>
+            </div>
+            <label>Rechercher dans les passages<input type="search" id="transcript-search"></label>
+            <form id="transcript-form">
+              <div id="transcript-rows"></div>
+              <button type="button" id="transcript-add">Ajouter un passage</button>
+              <label>Paragraphes de référence non prononcés<textarea id="transcript-reference" rows="3" placeholder="Séparer les paragraphes par une ligne vide"></textarea></label>
+              <div class="form-actions">
+                <label>État de la transcription<select id="transcript-review"><option value="draft">Brouillon</option><option value="review">À vérifier</option><option value="validated">Relu à l’écoute</option></select></label>
+                <button type="submit" class="primary" id="transcript-save">Enregistrer la transcription</button>
+              </div>
+            </form>
+            <details id="alignment-panel">
+              <summary>Examiner des observations horodatées</summary>
+              <form id="alignment-form">
+                <p class="muted">Importez le JSON structuré lié à ce MP3. Les observations ne modifient pas le brouillon avant votre confirmation.</p>
+                <label>Texte à comparer<select id="alignment-reference"><option value="manual">Passages saisis ci-dessus</option><option value="draft">Brouillon enregistré</option><option value="published">Texte d’origine</option></select></label>
+                <label>Observations JSON<input id="alignment-file" type="file" accept="application/json,.json" required></label>
+                <button type="submit">Comparer les observations</button>
+              </form>
+              <p id="alignment-report" role="status"></p>
+              <ul id="alignment-issues"></ul>
+              <button type="button" id="alignment-apply" hidden>Utiliser les temps proposés dans le brouillon</button>
+            </details>
+            <p id="transcript-status" role="status"></p>
+          </section>
         </details>
       </main>
       <main id="empty-editor" class="empty" hidden>

@@ -9,6 +9,9 @@ import { editorialSessionToken } from './session';
 import { RemotePublicationAccessError, RemotePublicationConflict, RemotePublicationInvalid, type createRemotePublication } from './remote-publication';
 import { SupabaseEditorialError } from './supabase';
 import type { PublicationFiles } from './vercel-staging';
+import { handleEditorialLanguages } from './language-api';
+import { createReadStream } from 'node:fs';
+import { inspectEditorialMp3 } from './audio-duration';
 
 export type EditorialPublisher = Pick<ReturnType<typeof createRemotePublication>, 'read' | 'request' | 'cancel'>;
 export type EditorialPublicationRunner = EditorialPublisher & Pick<ReturnType<typeof createRemotePublication>, 'step'>;
@@ -64,7 +67,7 @@ export async function createEditorialApi({
   publisher: injectedPublisher, configurePublication, onPublicationRunner,
 }: {
   directory: string;
-  catalog: Parameters<typeof validateDraft>[1];
+  catalog: Parameters<typeof handleEditorialLanguages>[2]['catalog'];
   build: CandidateBuilder;
   getCodeRevision: () => Promise<string>;
   authorize?: ResolveEditorialSession;
@@ -89,6 +92,7 @@ export async function createEditorialApi({
   if (runner) onPublicationRunner?.(runner);
   const publisher = runner ?? injectedPublisher;
   let uploading = false;
+  let inspectingAudio = false;
 
   const checkedDraft = (raw: unknown): EditorialDraft => {
     try { return validateDraft(raw, catalog); }
@@ -147,6 +151,19 @@ export async function createEditorialApi({
       const remote = remoteWorkspace && token ? remoteWorkspace(token) : null;
       const store = remote ?? workspace;
 
+      if ((path.startsWith('/api/languages?') && method === 'GET') || (path === '/api/languages/compare' && method === 'POST')) {
+        const { draft } = await store.readDraft();
+        await handleEditorialLanguages(request, response, {
+          catalog, draft: draft ? checkedDraft(draft) : null,
+          readMedia: async (sha256) => {
+            if (remote) return remote.readMedia(sha256);
+            const media = await workspace.getMediaPath(sha256);
+            return media ? new Response(Readable.toWeb(createReadStream(media.path)) as ReadableStream) : null;
+          },
+        });
+        return;
+      }
+
       if (path === '/api/studio' && method === 'GET') {
         return json(response, 200, { ...await store.readDraft(), ...await releases.list(), remote: !!remote, canPreview: !authorize || !!privatePreview,
           canActivate: (!remote || !!publisher) && session?.role === 'administrator',
@@ -204,6 +221,32 @@ export async function createEditorialApi({
         const { id } = await jsonBody(request);
         if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id)) throw new RequestError(400, 'Transfert inconnu.');
         return json(response, 200, await remote.finishMediaUpload(id));
+      }
+      if (path === '/api/media/inspect-audio' && method === 'POST') {
+        const { sha256 } = await jsonBody(request);
+        if (typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) throw new RequestError(400, 'Empreinte audio invalide.');
+        if (inspectingAudio) throw new RequestError(429, 'Attendez la fin du décodage en cours.');
+        inspectingAudio = true;
+        try {
+          const upstream = remote ? await remote.readMedia(sha256) : null;
+          const media = remote ? null : await workspace.getMediaPath(sha256);
+          const source = media?.mime === 'audio/mpeg' ? createReadStream(media.path) : upstream?.ok && upstream.body &&
+            upstream.headers.get('content-type')?.split(';')[0] === 'audio/mpeg' ? Readable.from(upstream.body) : null;
+          if (!source) {
+            await upstream?.body?.cancel();
+            throw new RequestError(404, 'MP3 vérifié introuvable.');
+          }
+          const chunks: Buffer[] = [];
+          let bytes = 0;
+          for await (const chunk of source) {
+            bytes += chunk.length;
+            if (bytes > mediaLimit) throw new RequestError(413, 'Le fichier est trop volumineux.');
+            chunks.push(Buffer.from(chunk));
+          }
+          const result = await inspectEditorialMp3(Buffer.concat(chunks, bytes)).catch(() => null);
+          if (result?.sha256 !== sha256) throw new RequestError(422, 'Durée indépendante indisponible. Vérifiez que le fichier se décode entièrement.');
+          return json(response, 200, result);
+        } finally { inspectingAudio = false; }
       }
       if (!remote && (path === '/api/media?kind=image' || path === '/api/media?kind=audio') && method === 'POST') {
         if (request.headers['content-type'] !== 'application/octet-stream') throw new RequestError(415, 'Fichier binaire attendu.');

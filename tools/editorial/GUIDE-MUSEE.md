@@ -16,9 +16,17 @@ Si une autre personne enregistre pendant votre travail, l’atelier signale le c
 
 Dans **Médias et crédits**, choisissez un fichier et renseignez le crédit de la couverture. L’image vérifiée reste disponible après redémarrage du navigateur. Les couvertures peuvent être importées jusqu’à 10 Mio. Une version hors connexion exige une couverture de 5 Mio au maximum.
 
-Sélectionnez la langue avant de joindre un MP3. Vous pouvez le préécouter et le garder dans le brouillon. Le bouton de préparation de version signale qu’un remplacement audio exige une vérification de la durée et de la transcription. Les narrations déjà publiées restent accessibles pour référence.
+Sélectionnez la langue avant de joindre un MP3. Préécoutez-le, puis cliquez sur **Vérifier la durée et l’empreinte** pour effectuer le décodage côté atelier. Le MP3 proposé reste lié à cette station et à cette langue. Avec de nouveaux octets, l’ancien minutage est signalé comme incompatible et le lecteur peut conserver son texte de référence.
 
 Dans **Exporter le brouillon**, le fichier à transmettre contient le texte et les références des médias. Téléchargez aussi les pièces jointes depuis **Médias et crédits** si vous transmettez le travail à un autre poste.
+
+## Éditer une autre langue ou une transcription
+
+Dans **Langues et transcriptions**, choisissez une langue. Les états de la fiche, de l’audio et de la transcription s’affichent séparément. Pour la fiche traduite, comparez les champs avec le français, enregistrez le brouillon, puis choisissez **Validé pour la prochaine version** une fois le texte relu. Une station peut commencer en français seul.
+
+Chargez le texte d’origine ou ajoutez des passages. Le lecteur permet d’écouter un passage à vitesse ajustée et de rejoindre un temps précis. Corrigez les limites ou les repères, puis enregistrez. Une correction de texte qui affecte des repères mot à mot demande de les revoir. En FR et EN, un mot peut rester sans repère dans un passage minuté. Dans les autres langues, renseignez les bornes par phrase. Séparez les passages non prononcés. L’aperçu préparé depuis **Vérification et versions** montre le surlignage réel du lecteur après choix **Relu à l’écoute**.
+
+Dans **Examiner des observations horodatées**, importez le JSON lié à l’empreinte du MP3. Comparez-le aux passages saisis, au brouillon enregistré ou au texte d’origine. Examinez les omissions, ajouts et ambiguïtés. Appliquez les propositions au brouillon, complétez les repères manquants à l’écoute et vérifiez l’aperçu avant publication. Le traitement acoustique reste à intégrer.
 
 ## Vérifier, voir et activer
 
@@ -28,4 +36,4 @@ Dans **Exporter le brouillon**, le fichier à transmettre contient le texte et l
 4. Pour l’activer sur cet ordinateur, sélectionnez la version et confirmez **Activer sur ce poste** ou **Remplacer la version locale**. En cas d’échec, la version active précédente reste sélectionnée.
 5. Pour revenir à une version antérieure, sélectionnez-la dans la même liste et confirmez son activation. L’atelier contrôle que ses fichiers sont toujours présents et identiques avant de la réactiver.
 
-La connexion distante, l’édition complète des traductions et des transcriptions et la mise en ligne nécessitent une étape supplémentaire.
+L’accès par connexion et la mise en ligne depuis l’atelier dépendent de la configuration par le propriétaire. [Activation distante](ACTIVATION-DISTANTE.md)

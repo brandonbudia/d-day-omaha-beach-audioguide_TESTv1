@@ -1,9 +1,11 @@
 # Reprise 09-C et 09-D
 
-- Base reprise `7f37d00`, lot P0 `14f6419`, branche `codex/overnight-audio-highlight`, dépôt TESTv1.
+- Base reprise `7f37d00`, publication `14f6419`, décodage `1ecdf7a`, branche `codex/overnight-audio-highlight`, dépôt TESTv1. Le dernier commit fonctionnel porte le titre `Connect language and transcript editing to editorial releases`.
 - `918e9f2` contient la connexion, le stockage Supabase, l’aperçu privé et le moteur de publication simulé. `7f37d00` sauvegarde les candidats, les contenus par langue, le décodage MP3 et le comparateur d’alignement.
 - Contrôles effectués avant la reprise par le propriétaire : TypeScript et 11 tests ciblés réussis, dont deux builds candidats et un décodage synthétique sous Windows. Les 16 tests locaux d’administration de la session précédente avaient aussi réussi.
 - P0 raccordé dans `--remote`, publication désactivée dans l’exemple. TypeScript et 22 tests ciblés passent, dont publication A, publication B et restauration A via le serveur avec fournisseurs simulés.
 - Le lot `Support independent MP3 decoding on Linux` ajoute FFmpeg. Décodage indépendant Windows réussi sur un MP3 synthétique, 6 tests Linux simulés réussis. L’essai d’un décodage Linux natif reste à faire sur l’hôte cible.
-- Prochaine action : valider les formulaires de langue et l’import d’observations avec un candidat de station fictive dans Chrome, puis sauvegarder ce lot.
+- Atelier raccordé aux formulaires par langue, à la durée MP3 contrôlée côté serveur, à l’édition de passages et à l’import JSON d’observations. Les brouillons et les corrections sont liés au SHA-256 du média. Le build visiteur isolé est passé avec 60 précaches et aucun des motifs d’administration recherchés dans les bundles ou le Service Worker.
+- TypeScript, 31 tests ciblés de l’atelier, 108 tests de rendu, transcription et hors connexion, puis la recette Chrome sont passés. FR23 fictive a été créée et traduite, avec MP3 synthétique, repères importés et corrigés, surlignage mot à mot après rechargement hors connexion et restauration locale de A après B. Un premier essai de sauvegarde concurrente avec sondage a reçu HTTP 500. La cause reste à établir en cas de réapparition.
+- Prochaine action pour le propriétaire : suivre [l’activation distante](ACTIVATION-DISTANTE.md), vérifier FFmpeg natif sur l’hôte Linux si retenu, puis autoriser une recette TESTv1 réelle. La génération acoustique reste à raccorder au contrat d’import avec un moteur et un extrait autorisés.
 - Recette réelle à autoriser séparément. Préserver `dev-dist/sw.js`, `.ua/`, `AGENTS.md` et les quatre documents techniques locaux.

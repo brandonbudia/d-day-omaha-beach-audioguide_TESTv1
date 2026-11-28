@@ -10,6 +10,7 @@ import { editorialCatalog } from './catalogue';
 import { createEditorialApi, type EditorialPublisher, type EditorialPublicationRunner, type RemoteEditorialWorkspace } from './editorial-api';
 import { createEditorialIdentity } from './session';
 import { createRemotePreview } from './remote-preview';
+import { handleEditorialLanguages } from './language-api';
 import { editorialPermission, type ResolveEditorialSession } from './access';
 import { ReleaseConflict, type CandidateBuilder } from './releases';
 
@@ -19,7 +20,7 @@ const publicDirectory = fileURLToPath(new URL('../../public/', import.meta.url))
 const staticRoutes = new Map([
   ['/', { file: 'index.html', mime: 'text/html; charset=utf-8' }],
   ['/editor.css', { file: 'editor.css', mime: 'text/css; charset=utf-8' }],
-  ...['editor.mjs', 'draft.mjs', 'media.mjs'].map((file) => [`/${file}`, { file, mime: 'text/javascript; charset=utf-8' }] as const),
+  ...['editor.mjs', 'draft.mjs', 'media.mjs', 'language-editor.mjs'].map((file) => [`/${file}`, { file, mime: 'text/javascript; charset=utf-8' }] as const),
 ]);
 const connectionRoutes = new Map([
   ['/connexion', { file: 'connection.html', mime: 'text/html; charset=utf-8' }],
@@ -273,6 +274,9 @@ export async function startEditorialServer(port = 44209, options: {
         }
       }
       if (api && request.url?.startsWith('/api/')) return api(request, response, remoteOrigin?.origin ?? `http://${authority}`);
+      if (!api && request.method === 'GET' && request.url?.startsWith('/api/languages?')) {
+        if (await handleEditorialLanguages(request, response, { catalog: editorialCatalog, draft: null })) return;
+      }
       if (!api && request.method === 'GET' && request.url === '/api/studio') {
         response.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end('{"enabled":false}');
         return;
