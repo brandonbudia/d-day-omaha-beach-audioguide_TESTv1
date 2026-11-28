@@ -26,6 +26,36 @@
         <p id="summary">Chargement du catalogue local…</p>
         <p id="status" role="status" aria-live="polite"></p>
       </div>
+      <details class="publication" id="publication" hidden>
+        <summary>Vérification et versions locales</summary>
+        <div class="publication-grid">
+          <section aria-labelledby="draft-state">
+            <h2 id="draft-state">Brouillon sur cet ordinateur</h2>
+            <p id="storage-status" class="muted" role="status"></p>
+            <label class="save-option"><input id="auto-save" type="checkbox"> Enregistrer les champs valides après la saisie</label>
+            <div class="transfer">
+              <button type="button" id="persist-draft">Enregistrer le brouillon</button>
+              <button type="button" id="reload-draft" hidden>Recharger la version enregistrée</button>
+            </div>
+            <div class="transfer">
+              <button type="button" id="validate-draft">Vérifier le brouillon</button>
+              <button type="button" id="prepare-release" class="primary">Préparer un aperçu</button>
+            </div>
+          </section>
+          <section aria-labelledby="version-heading">
+            <h2 id="version-heading">Aperçu et publication sur ce poste</h2>
+            <p id="active-version" class="muted"></p>
+            <label>Version à consulter<select id="version-list"></select></label>
+            <div class="transfer">
+              <button type="button" id="preview-release">Ouvrir l’aperçu</button>
+              <button type="button" id="activate-release">Activer sur ce poste</button>
+              <a id="preview-link" target="_blank" rel="noopener noreferrer" hidden>Voir l’audioguide dans un nouvel onglet</a>
+            </div>
+          </section>
+        </div>
+        <p id="publication-status" role="status" aria-live="polite"></p>
+        <ul id="publication-report" hidden></ul>
+      </details>
       <aside class="catalog" id="catalog" hidden aria-labelledby="catalog-title">
         <div class="section-title">
           <h2 id="catalog-title">Stations</h2>

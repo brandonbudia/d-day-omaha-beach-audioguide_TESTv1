@@ -1,0 +1,230 @@
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+export interface EditorialDraft {
+  version: number;
+  base: string;
+  stations: {
+    id: string;
+    title: string;
+    subtitle: string;
+    description: string;
+    sector: string;
+    archived: boolean;
+    media: {
+      kind: 'image' | 'audio';
+      language: string | null;
+      name: string;
+      mime: string;
+      bytes: number;
+      sha256: string;
+      credit: string;
+    }[];
+  }[];
+}
+export type MediaPath = (sha256: string) => Promise<string>;
+export type CandidateBuilder = (input: { outputDirectory: string; draft: EditorialDraft; mediaPath: MediaPath }) => Promise<unknown>;
+
+interface CheckedFile {
+  path: string;
+  bytes: number;
+  sha256: string;
+}
+
+interface Release {
+  version: 1;
+  id: string;
+  createdAt: string;
+  codeRevision: string;
+  draft: EditorialDraft;
+  files: CheckedFile[];
+}
+
+const sha = /^[a-f0-9]{64}$/;
+const invalidSegment = /[\\:\x00-\x1f\x7f]/;
+const toHash = (value: string) => createHash('sha256').update(value).digest('hex');
+const errorCode = (error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code;
+
+export class ReleaseConflict extends Error {}
+export class ReleaseInvalid extends Error {}
+
+async function hashFile(path: string) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+async function scanFiles(directory: string, prefix = ''): Promise<CheckedFile[]> {
+  const entries = await readdir(directory, { withFileTypes: true });
+  const files: CheckedFile[] = [];
+  for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name, 'en'))) {
+    const path = `${prefix}${entry.name}`;
+    if (invalidSegment.test(entry.name) || entry.name === '.' || entry.name === '..') {
+      throw new ReleaseInvalid('Un fichier généré porte un nom inattendu.');
+    }
+    const fullPath = join(directory, entry.name);
+    if (entry.isDirectory()) files.push(...await scanFiles(fullPath, path + '/'));
+    else if (entry.isFile()) files.push({ path, bytes: (await lstat(fullPath)).size, sha256: await hashFile(fullPath) });
+    else throw new ReleaseInvalid('Un fichier généré n’est pas une ressource ordinaire.');
+  }
+  return files;
+}
+
+export async function createEditorialReleases(directory: string, {
+  build, lookupMedia, getCodeRevision,
+}: {
+  build: CandidateBuilder;
+  lookupMedia: (sha256: string) => Promise<{ path: string; mime: string; bytes: number } | null>;
+  getCodeRevision: () => Promise<string>;
+}) {
+  const parent = await realpath(directory);
+  const root = resolve(parent, 'versions');
+  await mkdir(root, { recursive: true });
+  if (await realpath(root) !== root) throw new Error('Le dossier des versions doit rester dans l’espace de travail.');
+  const pointer = join(root, 'active.json');
+  const lock = join(root, '.operation');
+
+  async function readActive(): Promise<string | null> {
+    try {
+      const id: unknown = JSON.parse(await readFile(pointer, 'utf8'));
+      if (typeof id !== 'string' || !sha.test(id)) throw new ReleaseInvalid('La référence de la version active est invalide.');
+      return id;
+    } catch (error) {
+      if (errorCode(error) === 'ENOENT') return null;
+      throw error;
+    }
+  }
+
+  async function readRelease(id: string): Promise<Release> {
+    if (typeof id !== 'string' || !sha.test(id)) throw new ReleaseInvalid('Version inconnue.');
+    const directory = join(root, id);
+    let release: Release;
+    try {
+      if (await realpath(directory) !== directory) throw new ReleaseInvalid('Chemin de version invalide.');
+      release = JSON.parse(await readFile(join(directory, 'release.json'), 'utf8'));
+    } catch (error) {
+      if (errorCode(error) === 'ENOENT') throw new ReleaseInvalid('Version inconnue.');
+      throw error;
+    }
+    if (release.version !== 1 || release.id !== id || !Array.isArray(release.files)) throw new ReleaseInvalid('Métadonnées de version invalides.');
+    return release;
+  }
+
+  async function verifyRelease(id: string) {
+    const release = await readRelease(id);
+    const outputDirectory = join(root, id, 'site');
+    if (await realpath(outputDirectory) !== outputDirectory) throw new ReleaseInvalid('Chemin du site généré invalide.');
+    const actual = await scanFiles(outputDirectory);
+    if (JSON.stringify(actual) !== JSON.stringify(release.files)) {
+      throw new ReleaseInvalid('Des fichiers de la version sont manquants ou différents. La version active est conservée.');
+    }
+    return { release, outputDirectory };
+  }
+
+  async function exclusive<T>(work: () => Promise<T>): Promise<T> {
+    try { await mkdir(lock); }
+    catch (error) {
+      if (errorCode(error) === 'EEXIST') throw new ReleaseConflict('Une opération est déjà en cours pour les versions.');
+      throw error;
+    }
+    try { return await work(); }
+    finally { await rmdir(lock); }
+  }
+
+  async function validate(draft: EditorialDraft) {
+    const errors: string[] = [];
+    const warnings: string[] = [];
+    if (!draft.stations.some((station) => !station.archived)) errors.push('Le parcours doit garder au moins une station active.');
+    for (const station of draft.stations) {
+      for (const proposal of station.media) {
+        if (proposal.kind === 'audio') {
+          errors.push(`Station ${station.id} · le remplacement audio attend une validation indépendante de la durée et de la synchronisation.`);
+        }
+        if (proposal.kind === 'image' && proposal.bytes > 5 * 1024 * 1024) {
+          errors.push(`Station ${station.id} · la couverture dépasse la limite de 5 Mio du précache public.`);
+        }
+        try {
+          const stored = await lookupMedia(proposal.sha256);
+          if (!stored || stored.mime !== proposal.mime || stored.bytes !== proposal.bytes ||
+              await hashFile(stored.path) !== proposal.sha256) throw new Error();
+        } catch {
+          errors.push(`Station ${station.id} · joignez de nouveau le fichier « ${proposal.name} ». Ses octets vérifiés sont absents ou différents.`);
+        }
+      }
+    }
+    if (draft.stations.some((station) => station.archived)) warnings.push('Les stations archivées restent accessibles par leurs liens historiques.');
+    if (draft.stations.some((station) => Number(station.id) > 22)) warnings.push('Les nouvelles stations sans narration disponible restent lisibles.');
+    warnings.push('Les contrôles techniques ne valident pas le contenu historique.');
+    return { errors, warnings };
+  }
+
+  return {
+    validate,
+    async list() {
+      const active = await readActive();
+      const entries = await readdir(root, { withFileTypes: true });
+      const versions = [];
+      const unreadable = [];
+      for (const { name } of entries.filter((entry) => entry.isDirectory() && sha.test(entry.name))) {
+        try {
+          const { id, createdAt, codeRevision, draft, files } = await readRelease(name);
+          versions.push({ id, createdAt, codeRevision, stations: draft.stations.length, files: files.length });
+        } catch { unreadable.push(name); }
+      }
+      versions.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      return { active, versions, unreadable };
+    },
+    async prepare(draft: EditorialDraft) {
+      return exclusive(async () => {
+        const report = await validate(draft);
+        if (report.errors.length) throw new ReleaseInvalid(report.errors.join(' '));
+        const codeRevision = await getCodeRevision();
+        const id = toHash(JSON.stringify({ draft, codeRevision }));
+        if (await lstat(join(root, id)).catch((error) => { if (errorCode(error) !== 'ENOENT') throw error; })) {
+          const existing = await verifyRelease(id);
+          return existing.release.id;
+        }
+        const stage = await mkdtemp(join(root, '.candidate-'));
+        try {
+          const outputDirectory = join(stage, 'site');
+          await build({ outputDirectory, draft, mediaPath: async (sha256) => {
+            const stored = await lookupMedia(sha256);
+            if (!stored) throw new ReleaseInvalid('Le fichier vérifié est manquant.');
+            return stored.path;
+          } });
+          if (await getCodeRevision() !== codeRevision) throw new ReleaseConflict('Les sources ont changé pendant la construction.');
+          const files = await scanFiles(outputDirectory);
+          for (const required of ['index.html', 'manifest.json', 'sw.js']) {
+            if (!files.some(({ path, bytes }) => path === required && bytes > 0)) throw new ReleaseInvalid('Le site généré est incomplet.');
+          }
+          const release: Release = { version: 1, id, createdAt: new Date().toISOString(), codeRevision, draft, files };
+          await writeFile(join(stage, 'release.json'), JSON.stringify(release), { flag: 'wx' });
+          await rename(stage, join(root, id));
+          return id;
+        } finally {
+          const owned = await realpath(stage).catch(() => null);
+          if (owned && dirname(owned) === root && owned === stage) await rm(owned, { recursive: true });
+        }
+      });
+    },
+    async activate(id: string, expected: string | null) {
+      return exclusive(async () => {
+        const active = await readActive();
+        if (active !== id && active !== expected) throw new ReleaseConflict('La version active a changé. Actualisez la liste avant de continuer.');
+        await verifyRelease(id);
+        if (active !== id) {
+          const file = join(lock, 'next.json');
+          try {
+            await writeFile(file, JSON.stringify(id), { flag: 'wx', flush: true });
+            await rename(file, pointer);
+          } finally {
+            await rm(file, { force: true });
+          }
+        }
+        return { active: id };
+      });
+    },
+    verifyRelease,
+  };
+}

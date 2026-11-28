@@ -8,6 +8,13 @@ const languageNames = new Intl.DisplayNames('fr', { type: 'language' });
 const proposals = new Map();
 let catalog, baseline, draft, storageKey, selected;
 let archived = false;
+let studio;
+let pendingSaves = 0;
+let saveChain = Promise.resolve();
+let localChanges = false;
+let conflict = false;
+let publicationBusy = false;
+let autoSaveTimer;
 
 function status(message, error = false) {
   $('status').textContent = message;
@@ -27,8 +34,52 @@ function canLeave() {
   return !hasUnsavedEdits() || window.confirm('Quitter les modifications non enregistrées de cette station ?');
 }
 
+async function api(path, method = 'GET', value) {
+  const response = await fetch('/api/' + path, {
+    method,
+    ...(value !== undefined ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value) } : {}),
+  });
+  const result = await response.json();
+  if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status });
+  return result;
+}
+
+function persistDraft() {
+  const snapshot = draft;
+  pendingSaves++;
+  localChanges = true;
+  $('storage-status').textContent = 'Enregistrement du brouillon…';
+  renderPublication();
+  saveChain = saveChain.then(async () => {
+    try {
+      if (conflict) throw new Error('Conflit de sauvegarde. Exportez votre travail avant de recharger.');
+      const { revision } = await api('draft', 'PUT', { draft: snapshot, revision: studio.revision });
+      studio.revision = revision;
+      if (snapshot === draft) {
+        localChanges = false;
+        status('Brouillon enregistré sur ce poste.');
+      }
+      $('storage-status').textContent = 'Brouillon enregistré sur ce poste.';
+    } catch (error) {
+      if (error.status === 409) conflict = true;
+      $('storage-status').textContent = error.message;
+      if (snapshot === draft) status(error.message, true);
+    } finally {
+      pendingSaves--;
+      renderPublication();
+    }
+  });
+}
+
 function updateDraft(next, message) {
   draft = validateDraft(next, catalog);
+  if (studio) {
+    status('Le brouillon a changé. Enregistrement sur ce poste en cours.');
+    $('publication-report').hidden = true;
+    render();
+    persistDraft();
+    return;
+  }
   try {
     localStorage.setItem(storageKey, JSON.stringify(draft));
     status(message);
@@ -47,6 +98,7 @@ function changeDraft(change, message) {
 }
 
 function render() {
+  renderPublication();
   const changes = summarizeDraft(draft, catalog);
   const activeCount = draft.stations.length - changes.archived.length;
   $('summary').textContent = `${activeCount} actives · ${changes.archived.length} archivées · ${changes.created.length} nouvelles · ${changes.edited.length} modifiées · ${changes.mediaCount} média(s) proposé(s)${changes.reordered ? ' · ordre modifié' : ''}. Brouillon local.`;
@@ -68,7 +120,7 @@ function render() {
   $('reference-title').querySelector('span').textContent = original?.englishTitle ?? '';
   for (const key of fields) {
     const input = form.elements.namedItem(key);
-    input.value = station[key];
+    if (input.value !== station[key]) input.value = station[key];
     input.disabled = station.archived;
   }
   $('media-form').hidden = station.archived;
@@ -109,7 +161,8 @@ function renderList() {
 }
 
 const proposalKey = (id, { kind, language, sha256 }) => `${id}:${kind}:${language}:${sha256}`;
-const proposalUrl = (id, proposal) => proposal && proposals.get(proposalKey(id, proposal));
+const proposalUrl = (id, proposal) => proposal && (proposals.get(proposalKey(id, proposal)) ??
+  (studio ? `/api/media/${proposal.sha256}` : undefined));
 
 function renderPreview() {
   const original = baseline.get(selected);
@@ -151,6 +204,13 @@ function renderMedia() {
     const category = kind === 'image' ? 'Couverture' : `Audio ${language.toUpperCase()}`;
     const node = item(`${category} · ${name} · ${kilobytes(bytes)}${credit ? ` · ${credit}` : ''} · SHA-256 ${sha256}`);
     if (!proposalUrl(selected, proposal)) node.append(' · Fichier à sélectionner de nouveau pour l’aperçu.');
+    if (studio) {
+      const download = document.createElement('a');
+      download.href = proposalUrl(selected, proposal);
+      download.download = name;
+      download.textContent = ' Télécharger le fichier';
+      node.append(download);
+    }
     if (!station.archived) {
       const remove = document.createElement('button');
       remove.type = 'button';
@@ -179,7 +239,7 @@ function removeProposalUrl(id, proposal) {
 }
 
 window.addEventListener('beforeunload', (event) => {
-  if (draft && hasUnsavedEdits()) event.preventDefault();
+  if (draft && (hasUnsavedEdits() || localChanges)) event.preventDefault();
 });
 
 function selectStation(id) {
@@ -218,14 +278,21 @@ form.addEventListener('input', () => {
   $('save').disabled = !hasUnsavedEdits();
   $('changes').textContent = $('save').disabled ? '' : 'Modifications à enregistrer';
   renderPreview();
+  clearTimeout(autoSaveTimer);
+  if (studio && $('auto-save').checked && !conflict && !$('save').disabled) {
+    autoSaveTimer = setTimeout(() => {
+      if ($('auto-save').checked && !conflict && hasUnsavedEdits() && form.checkValidity()) form.requestSubmit();
+    }, 1200);
+  }
 });
 form.addEventListener('submit', (event) => {
   event.preventDefault();
+  clearTimeout(autoSaveTimer);
   changeDraft((next) => {
     const station = next.stations.find(({ id }) => id === selected);
     for (const key of fields) station[key] = form.elements.namedItem(key).value;
   }, 'Station enregistrée dans le brouillon.');
-  if ($('save').disabled) $('station-heading').focus();
+  if (event.submitter && $('save').disabled) $('station-heading').focus();
 });
 $('archive').addEventListener('click', () => {
   if (!canLeave()) return;
@@ -257,7 +324,7 @@ $('media-form').addEventListener('submit', async (event) => {
   submit.disabled = true;
   try {
     status('Vérification du fichier…');
-    const media = await inspectMedia(file, kind);
+    const media = studio ? await uploadMedia(file, kind) : await inspectMedia(file, kind);
     const next = structuredClone(draft);
     const station = next.stations.find((item) => item.id === id);
     if (!station || station.archived || id !== selected || $('media-file').files[0] !== file || hasUnsavedEdits()) {
@@ -269,13 +336,23 @@ $('media-form').addEventListener('submit', async (event) => {
     station.media.push(proposal);
     const validated = validateDraft(next, catalog);
     if (previous && previous.sha256 !== media.sha256) removeProposalUrl(id, previous);
-    if (!proposalUrl(id, proposal)) proposals.set(proposalKey(id, proposal), URL.createObjectURL(file.slice(0, file.size, media.mime)));
+    if (!studio && !proposalUrl(id, proposal)) proposals.set(proposalKey(id, proposal), URL.createObjectURL(file.slice(0, file.size, media.mime)));
     updateDraft(validated, 'Proposition jointe au brouillon. L’original reste disponible.');
     $('media-form').reset();
     syncMediaInput();
   } catch (error) { status(error.message, true); }
   finally { submit.disabled = false; }
 });
+
+async function uploadMedia(file, kind) {
+  const response = await fetch('/api/media?kind=' + kind, {
+    method: 'POST', body: file,
+    headers: { 'Content-Type': 'application/octet-stream', 'X-Editorial-File': encodeURIComponent(file.name) },
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error);
+  return result;
+}
 
 $('import').addEventListener('click', () => $('draft-file').click());
 $('draft-file').addEventListener('change', async (event) => {
@@ -313,6 +390,114 @@ $('export').addEventListener('click', () => {
   } catch (error) { status(error.message, true); }
 });
 
+function publishStatus(message, error = false) {
+  $('publication-status').textContent = message;
+  $('publication-status').toggleAttribute('data-error', error);
+}
+
+function renderPublication() {
+  if (!studio) return;
+  const busy = publicationBusy || pendingSaves > 0;
+  $('reload-draft').hidden = !conflict;
+  $('reload-draft').disabled = busy;
+  $('persist-draft').disabled = busy || conflict;
+  $('validate-draft').disabled = busy || !studio.revision || localChanges || conflict;
+  $('prepare-release').disabled = $('validate-draft').disabled;
+  $('version-list').disabled = busy || !studio.versions.length;
+  $('preview-release').disabled = $('version-list').disabled;
+  $('activate-release').disabled = $('version-list').disabled || !studio.canActivate || $('version-list').value === studio.active;
+  $('activate-release').textContent = studio.active ? 'Remplacer la version locale' : 'Activer sur ce poste';
+}
+
+function displayVersions(preferred) {
+  $('version-list').replaceChildren(...studio.versions.map((item) => new Option(
+    `${new Date(item.createdAt).toLocaleString('fr')}${item.id === studio.active ? ' · active' : ''} · ${item.id.slice(0, 8)}`, item.id)));
+  if (preferred && studio.versions.some(({ id }) => id === preferred)) $('version-list').value = preferred;
+  const active = studio.versions.find(({ id }) => id === studio.active);
+  const activeLabel = active ? `Version locale active du ${new Date(active.createdAt).toLocaleString('fr')}.` :
+    studio.active ? 'La version active est illisible. Sélectionnez une version précédente.' : 'Aucune version activée sur ce poste.';
+  $('active-version').textContent = activeLabel + (studio.unreadable?.length ? ' Certaines versions sont illisibles.' : '');
+  renderPublication();
+}
+
+async function refreshVersions(preferred) {
+  const remote = await api('studio');
+  studio.active = remote.active;
+  studio.versions = remote.versions;
+  studio.unreadable = remote.unreadable;
+  displayVersions(preferred);
+}
+
+async function publicationAction(work) {
+  if (hasUnsavedEdits()) { publishStatus('Enregistrez la station avant de continuer.', true); return; }
+  publicationBusy = true;
+  $('preview-link').hidden = true;
+  renderPublication();
+  try { await work(); }
+  catch (error) { publishStatus(error.message, true); }
+  finally { publicationBusy = false; renderPublication(); }
+}
+
+$('version-list').addEventListener('change', () => { $('preview-link').hidden = true; renderPublication(); });
+$('persist-draft').addEventListener('click', () => {
+  if (hasUnsavedEdits()) { publishStatus('Enregistrez d’abord la station en cours.', true); return; }
+  persistDraft();
+});
+$('reload-draft').addEventListener('click', () => {
+  if (!window.confirm('Le brouillon affiché sera remplacé. Avez-vous exporté vos modifications ?')) return;
+  publicationAction(async () => {
+    const remote = await api('studio');
+    draft = remote.draft ? validateDraft(remote.draft, catalog) : createDraft(catalog);
+    studio = remote;
+    conflict = false;
+    localChanges = false;
+    selected = draft.stations.find((station) => !station.archived)?.id;
+    $('storage-status').textContent = 'Brouillon relu depuis ce poste.';
+    displayVersions();
+    render();
+  });
+});
+$('validate-draft').addEventListener('click', () => publicationAction(async () => {
+  publishStatus('Vérification en cours…');
+  const { errors, warnings } = await api('validate', 'POST', { revision: studio.revision });
+  const rows = [
+    ...errors.map((message) => ({ message, kind: 'error', label: 'À corriger' })),
+    ...warnings.map((message) => ({ message, kind: 'warning', label: 'À savoir' })),
+  ];
+  $('publication-report').replaceChildren(...rows.map(({ message, kind, label }) => {
+    const item = document.createElement('li');
+    item.className = kind;
+    item.textContent = `${label} — ${message}`;
+    return item;
+  }));
+  $('publication-report').hidden = !rows.length;
+  publishStatus(errors.length ? 'Des corrections sont nécessaires.' : 'Vérifications du brouillon terminées.', errors.length > 0);
+}));
+$('prepare-release').addEventListener('click', () => publicationAction(async () => {
+  publishStatus('Création et vérification de l’aperçu…');
+  const { id } = await api('prepare', 'POST', { revision: studio.revision });
+  await refreshVersions(id);
+  publishStatus('L’aperçu est prêt. Ouvrez-le pour vérifier le rendu.');
+}));
+$('preview-release').addEventListener('click', () => publicationAction(async () => {
+  const { url } = await api('preview', 'POST', { id: $('version-list').value });
+  $('preview-link').href = url;
+  $('preview-link').hidden = false;
+  $('preview-link').focus();
+  publishStatus('L’aperçu est disponible dans un onglet séparé.');
+}));
+$('activate-release').addEventListener('click', () => {
+  const selected = $('version-list').selectedOptions[0];
+  if (!selected || !window.confirm(`Activer sur ce poste la version « ${selected.textContent} » après vérification de ses fichiers ?`)) return;
+  publicationAction(async () => {
+    const id = selected.value;
+    publishStatus('Vérification des fichiers de la version…');
+    await api('activate', 'POST', { id, active: studio.active });
+    await refreshVersions(id);
+    publishStatus('Version locale active. Les autres versions restent disponibles.');
+  });
+});
+
 try {
   const response = await fetch('/catalog.json');
   if (!response.ok) throw new Error('Le catalogue du projet est indisponible.');
@@ -324,6 +509,18 @@ try {
     const saved = localStorage.getItem(storageKey);
     if (saved) draft = validateDraft(JSON.parse(saved), catalog);
   } catch { status('Le brouillon local n’a pas pu être relu. Vous pouvez ouvrir un fichier exporté.', true); }
+  const workspaceResponse = await fetch('/api/studio');
+  if (workspaceResponse.status !== 404) {
+    const workspace = await workspaceResponse.json();
+    if (!workspaceResponse.ok) throw new Error(workspace.error || 'Accès à l’atelier refusé.');
+    if (workspace.enabled !== false) {
+      studio = workspace;
+      if (workspace.draft) draft = validateDraft(workspace.draft, catalog);
+      $('publication').hidden = false;
+      $('storage-status').textContent = workspace.draft ? 'Brouillon enregistré sur ce poste.' : 'Enregistrez un premier brouillon pour vérifier et prévisualiser.';
+      displayVersions(workspace.active);
+    }
+  }
   selected = draft.stations.find((station) => !station.archived)?.id;
   $('audio-language').replaceChildren(...LANGUAGES.map((id) => new Option(languageNames.of(id), id)));
   $('catalog').hidden = false;
