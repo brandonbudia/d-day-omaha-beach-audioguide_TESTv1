@@ -1,6 +1,8 @@
 # Préparer une version de l’audioguide
 
-Le propriétaire met l’atelier en service sur un ordinateur du musée. Les opérations ci-dessous se font dans le navigateur. Dans ce mode, les versions restent sur cet ordinateur.
+Une fois l’atelier en ligne activé, ouvrez l’audioguide, cliquez sur **Connexion**, puis saisissez le code envoyé à votre adresse professionnelle. Les opérations courantes se font dans le navigateur. À la fin du travail, **Se déconnecter** ramène à l’audioguide.
+
+Si le code expire, utilisez **Renvoyer un code** et saisissez le dernier reçu. Si votre accès est refusé avec un code valide, contactez le responsable de l’atelier. Celui-ci vérifie votre compte et vos droits dans le tableau de bord. Gardez une copie exportée du brouillon si une session expire pendant une saisie.
 
 ## Modifier et enregistrer
 
@@ -30,10 +32,10 @@ Dans **Examiner des observations horodatées**, importez le JSON lié à l’emp
 
 ## Vérifier, voir et activer
 
-1. Ouvrez **Vérification et versions locales**. S’il s’agit du premier brouillon, cliquez sur **Enregistrer le brouillon**.
+1. Ouvrez **Brouillon partagé et versions** pour l’atelier en ligne, ou **Vérification et versions locales** sur un poste de démonstration. S’il s’agit du premier brouillon, cliquez sur **Enregistrer le brouillon**.
 2. Sélectionnez **Vérifier le brouillon** et corrigez les erreurs affichées. Les avertissements signalent notamment la disponibilité des narrations et les fiches archivées.
 3. Cliquez sur **Préparer un aperçu**. Une fois prêt, sélectionnez l’aperçu dans la liste et ouvrez l’audioguide dans le nouvel onglet. Parcourez les fiches et vérifiez le résultat.
-4. Pour l’activer sur cet ordinateur, sélectionnez la version et confirmez **Activer sur ce poste** ou **Remplacer la version locale**. En cas d’échec, la version active précédente reste sélectionnée.
-5. Pour revenir à une version antérieure, sélectionnez-la dans la même liste et confirmez son activation. L’atelier contrôle que ses fichiers sont toujours présents et identiques avant de la réactiver.
+4. En ligne, un administrateur choisit **Publier cette version**. Attendez l’état **Publication vérifiée**, puis ouvrez le site public pour contrôler le résultat. Dans la démonstration, utilisez **Activer sur ce poste** ou **Remplacer la version locale**.
+5. Pour revenir à une version antérieure, sélectionnez-la et choisissez **Restaurer cette version** en ligne, ou réactivez-la en démonstration. L’atelier vérifie les fichiers avant la remise en service. Si une publication en ligne reste en cours de confirmation, demandez au responsable de vérifier son état avant une nouvelle opération.
 
 L’accès par connexion et la mise en ligne depuis l’atelier dépendent de la configuration par le propriétaire. [Activation distante](ACTIVATION-DISTANTE.md)

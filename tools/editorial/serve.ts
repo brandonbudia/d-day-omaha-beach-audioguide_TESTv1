@@ -206,6 +206,8 @@ export async function startEditorialServer(port = 44209, options: {
   authorize?: ResolveEditorialSession;
   codeRevision?: string;
   publicationPollMs?: number;
+  onPublicationAvailability?: (available: boolean) => void;
+  exclusiveHostedWorkspace?: boolean;
   demo?: { visitorOrigin: string };
   remote?: {
     identity: Parameters<typeof createEditorialIdentity>[0];
@@ -218,6 +220,7 @@ export async function startEditorialServer(port = 44209, options: {
 } = {}) {
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new RangeError('Port éditorial invalide.');
   const { remote, demo } = options;
+  if (options.exclusiveHostedWorkspace && !remote) throw new Error('Le verrou de service ne concerne que l’atelier distant.');
   if (demo && (process.env.NODE_ENV !== 'development' || remote || options.authorize || !options.workspaceDirectory ||
       !/^http:\/\/localhost:[1-9]\d*$/.test(demo.visitorOrigin))) throw new Error('La démonstration exige le mode développement sur la boucle locale.');
   if (remote && (!options.workspaceDirectory || options.authorize)) throw new Error('L’atelier distant demande un dossier et une identité dédiés.');
@@ -250,6 +253,7 @@ export async function startEditorialServer(port = 44209, options: {
     workspaceId: remote?.identity.workspaceId,
     remoteWorkspace: remote?.workspace,
     privatePreview: privatePreview?.createLink,
+    exclusiveHostedWorkspace: options.exclusiveHostedWorkspace,
     publisher: remote?.publisher,
     configurePublication: remote?.configurePublication,
     onPublicationRunner: (publication) => { runner = publication; },
@@ -361,9 +365,16 @@ export async function startEditorialServer(port = 44209, options: {
   authority = local.authority;
   if (demo) demoIdentity = createDemoIdentity({ origin: local.origin });
   let processing: Promise<unknown> | undefined;
+  let publicationAvailable = true;
   const timer = runner ? setInterval(() => {
     if (processing || !runner) return;
-    processing = runner.step().catch(() => undefined).finally(() => { processing = undefined; });
+    function updateAvailability(available: boolean) {
+      if (available === publicationAvailable) return;
+      publicationAvailable = available;
+      options.onPublicationAvailability?.(available);
+    }
+    processing = runner.step().then(() => updateAvailability(true), () => updateAvailability(false))
+      .finally(() => { processing = undefined; });
   }, options.publicationPollMs ?? 5000) : undefined;
   return {
     origin: local.origin,

@@ -10,6 +10,7 @@ import { createDraft } from '../tools/editorial/draft.mjs';
 import { startEditorialServer } from '../tools/editorial/serve';
 import { EditorialDraftConflict } from '../tools/editorial/workspace';
 import { createRemotePublication, type RemoteArtifact, type RemotePublicationState } from '../tools/editorial/remote-publication';
+import { startEditorialGateway } from '../tools/editorial/hosted';
 
 test('the authenticated atelier isolates the editor, verifies each request and persists a shared draft', async () => {
   const temp = await realpath(tmpdir());
@@ -37,8 +38,10 @@ test('the authenticated atelier isolates the editor, verifies each request and p
     async readMedia() { throw new Error('unexpected media read'); },
   };
   try {
+    // A previous process may have left its legacy marker. Hosted mode takes an OS lock at startup.
+    await mkdir(join(directory, 'versions', '.operation'), { recursive: true });
     const server = await startEditorialServer(0, {
-      workspaceDirectory: directory, codeRevision: 'fixture', publicationPollMs: 20,
+      workspaceDirectory: directory, codeRevision: 'fixture', publicationPollMs: 20, exclusiveHostedWorkspace: true,
       async build({ outputDirectory, draft }) {
         await mkdir(outputDirectory);
         await Promise.all([
@@ -95,11 +98,15 @@ test('the authenticated atelier isolates the editor, verifies each request and p
         workspace: (value) => { assert.equal(value, token); return remoteWorkspace; },
       },
     });
+    let gateway: Awaited<ReturnType<typeof startEditorialGateway>> | undefined;
     try {
+      gateway = await startEditorialGateway({ hosts: [new URL(adminOrigin).host, new URL(previewOrigin).host],
+        upstream: server.origin, port: 0, bind: '127.0.0.1' });
+      const gatewayOrigin = `http://127.0.0.1:${gateway.port}`;
       const send = (path: string, { method = 'GET', data, cookie, origin = adminOrigin, host = 'atelier.example.test' }: {
         method?: string; data?: object | string; cookie?: string; origin?: string; host?: string;
       } = {}) => new Promise<Response>((resolve, reject) => {
-        const req = request(server.origin + path, {
+        const req = request(gatewayOrigin + path, {
           method, headers: { Host: host, Origin: origin, 'Content-Type': typeof data === 'string' ? 'text/plain' : 'application/json', ...(cookie ? { Cookie: cookie } : {}) },
         }, async (res) => {
           try {
@@ -188,7 +195,7 @@ test('the authenticated atelier isolates the editor, verifies each request and p
       assert.match(logout.headers.get('set-cookie') ?? '', /Max-Age=0/);
       assert.equal((await send('/api/studio', { cookie })).status, 401);
       assert.equal((await send('/', { ...previewRequest, cookie: previewCookie })).status, 403);
-    } finally { await server.close(); }
+    } finally { await Promise.all([gateway?.close(), server.close()]); }
   } finally {
     const owned = await realpath(directory);
     assert.equal(dirname(owned), temp);

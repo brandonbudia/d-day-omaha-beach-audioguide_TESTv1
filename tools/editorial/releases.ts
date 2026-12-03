@@ -76,11 +76,12 @@ async function scanFiles(directory: string, prefix = ''): Promise<CheckedFile[]>
 }
 
 export async function createEditorialReleases(directory: string, {
-  build, lookupMedia, getCodeRevision,
+  build, lookupMedia, getCodeRevision, exclusiveHostedWorkspace = false,
 }: {
   build: CandidateBuilder;
   lookupMedia: (sha256: string) => Promise<{ path: string; mime: string; bytes: number } | null>;
   getCodeRevision: () => Promise<string>;
+  exclusiveHostedWorkspace?: boolean;
 }) {
   const parent = await realpath(directory);
   const root = resolve(parent, 'versions');
@@ -88,6 +89,7 @@ export async function createEditorialReleases(directory: string, {
   if (await realpath(root) !== root) throw new Error('Le dossier des versions doit rester dans l’espace de travail.');
   const pointer = join(root, 'active.json');
   const lock = join(root, '.operation');
+  let busy = false;
 
   async function readActive(): Promise<string | null> {
     try {
@@ -127,6 +129,13 @@ export async function createEditorialReleases(directory: string, {
   }
 
   async function exclusive<T>(work: () => Promise<T>): Promise<T> {
+    if (exclusiveHostedWorkspace) {
+      // The hosted entrypoint holds an OS lock for the entire workspace lifetime.
+      if (busy) throw new ReleaseConflict('Une opération est déjà en cours pour les versions.');
+      busy = true;
+      try { return await work(); }
+      finally { busy = false; }
+    }
     try { await mkdir(lock); }
     catch (error) {
       if (errorCode(error) === 'EEXIST') throw new ReleaseConflict('Une opération est déjà en cours pour les versions.');
@@ -226,6 +235,7 @@ export async function createEditorialReleases(directory: string, {
       });
     },
     async activate(id: string, expected: string | null) {
+      if (exclusiveHostedWorkspace) throw new ReleaseConflict('L’atelier hébergé active ses versions par le processus de publication distante.');
       return exclusive(async () => {
         const active = await readActive();
         if (active !== id && active !== expected) throw new ReleaseConflict('La version active a changé. Actualisez la liste avant de continuer.');

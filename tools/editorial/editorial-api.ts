@@ -64,7 +64,7 @@ function revision(value: unknown) {
 
 export async function createEditorialApi({
   directory, catalog, build, getCodeRevision, authorize, workspaceId = 'museum', preview, privatePreview, serveMedia, remoteWorkspace,
-  publisher: injectedPublisher, configurePublication, onPublicationRunner, protectedLocalPreview = false, demo = false, visitorUrl,
+  publisher: injectedPublisher, configurePublication, onPublicationRunner, protectedLocalPreview = false, demo = false, visitorUrl, exclusiveHostedWorkspace,
 }: {
   directory: string;
   catalog: Parameters<typeof handleEditorialLanguages>[2]['catalog'];
@@ -80,13 +80,14 @@ export async function createEditorialApi({
   protectedLocalPreview?: boolean;
   demo?: boolean;
   visitorUrl?: string;
+  exclusiveHostedWorkspace?: boolean;
   privatePreview?: (token: string, output: string, files: string[]) => string;
   serveMedia: (request: IncomingMessage, response: ServerResponse, path: string, mime: string) => Promise<void>;
 }) {
   const workspace = await createEditorialWorkspace(directory);
   const localOperator: EditorialSession = { subject: 'poste-local', workspace: workspaceId, role: 'administrator', expiresAt: Number.MAX_SAFE_INTEGER };
   const releases = await createEditorialReleases(directory, {
-    build, getCodeRevision, lookupMedia: workspace.getMediaPath,
+    build, getCodeRevision, lookupMedia: workspace.getMediaPath, exclusiveHostedWorkspace,
   });
   const runner = configurePublication?.(async (id) => {
     const { release, outputDirectory } = await releases.verifyRelease(id);
