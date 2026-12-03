@@ -26,7 +26,7 @@ export class EditorialDraftConflict extends Error {
 
 export class EditorialWorkspaceBusy extends Error {
   constructor() {
-    super('Le dossier éditorial est occupé par une autre sauvegarde. Réessayez dans un instant.');
+    super('Le brouillon est temporairement occupé. Votre copie n’a pas été enregistrée. Réessayez dans un instant.');
     this.name = 'EditorialWorkspaceBusy';
   }
 }
@@ -106,6 +106,19 @@ async function lockDraft(path: string) {
   }
 }
 
+async function replaceDraft(path: string, destination: string) {
+  const deadline = performance.now() + 1_000;
+  for (;;) {
+    try { await rename(path, destination); return; }
+    catch (error) {
+      // On Windows a reader can temporarily prevent replacement of the destination.
+      if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].some((code) => hasCode(error, code))) throw error;
+      if (performance.now() >= deadline) throw new EditorialWorkspaceBusy();
+      await delay(20);
+    }
+  }
+}
+
 async function matchesMedia(path: string, sha256: string, bytes: number) {
   if ((await optionalFile(path))?.size !== bytes) return false;
   const hash = createHash('sha256');
@@ -161,7 +174,7 @@ export async function createEditorialWorkspace(directory: string) {
         if (current.revision !== expectedRevision) throw new EditorialDraftConflict(current.revision);
         // Include the previous revision so a return to older content still has a new revision.
         const raw = `{"version":1,"previousRevision":${JSON.stringify(expectedRevision)},"draft":${body}}`;
-        await writeTemporary(location, raw, (path) => rename(path, draftFile));
+        await writeTemporary(location, raw, (path) => replaceDraft(path, draftFile));
         return { revision: revisionOf(raw) };
       } finally {
         try { await lock.close(); }

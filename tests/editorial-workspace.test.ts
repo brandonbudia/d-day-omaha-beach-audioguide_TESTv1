@@ -65,6 +65,48 @@ test('separate workspace handles compare and exchange without silently overwriti
   assert.deepEqual(await first.readDraft(), { ...restored, draft: draftA });
 });
 
+test('polling during saves observes intact revisions, including after a lost acknowledgement and reopening', async (context) => {
+  const directory = await temporaryWorkspace(context);
+  const writer = await createEditorialWorkspace(directory);
+  const reader = await createEditorialWorkspace(directory);
+  const previous = await writer.saveDraft(draftA, null);
+  // Alternate larger and smaller snapshots to exercise the complete replacement path.
+  const versions = [draftA, ...Array.from({ length: 20 }, (_, sequence) => ({
+    ...draftB, stations: [{ id: '01', title: `Rédaction ${sequence}`, text: 'a'.repeat(sequence % 2 ? 750_000 : 75) }],
+  }))];
+  const committed = new Map<string, unknown>([[previous.revision, draftA]]);
+  const observed: Awaited<ReturnType<typeof reader.readDraft>>[] = [];
+  let writing = true;
+  const polling = Promise.all(Array.from({ length: 4 }, async () => {
+    while (writing && observed.length < 200) observed.push(await reader.readDraft());
+  }));
+  let revision = previous.revision;
+  let lastAcknowledged = revision;
+  async function saveVersions() {
+    try {
+      for (const draft of versions.slice(1)) {
+        lastAcknowledged = revision;
+        ({ revision } = await writer.saveDraft(draft, revision));
+        committed.set(revision, draft);
+      }
+    } finally {
+      writing = false;
+    }
+  }
+  const results = await Promise.allSettled([saveVersions(), polling]);
+  for (const result of results) if (result.status === 'rejected') throw result.reason;
+  assert(observed.length >= 4);
+  for (const snapshot of observed) {
+    assert(snapshot.revision !== null && committed.has(snapshot.revision));
+    assert.deepEqual(snapshot.draft, committed.get(snapshot.revision));
+  }
+  const reopened = await createEditorialWorkspace(directory);
+  // A client that missed a successful response must resolve a conflict, not overwrite the committed draft.
+  await assert.rejects(reopened.saveDraft(versions.at(-1), lastAcknowledged), { name: 'EditorialDraftConflict', currentRevision: revision });
+  assert.deepEqual(await reopened.readDraft(), { revision, draft: versions.at(-1) });
+  assert.deepEqual((await readdir(directory)).sort(), ['draft.json', 'media']);
+});
+
 test('invalid JSON, stored corruption and an occupied workspace do not rewrite the saved draft', async (context) => {
   const directory = await temporaryWorkspace(context);
   const workspace = await createEditorialWorkspace(directory);
