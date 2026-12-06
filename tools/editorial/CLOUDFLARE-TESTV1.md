@@ -1,0 +1,22 @@
+# Premier essai HTTPS de l’atelier TESTv1
+
+## Avant le déploiement
+
+1. Ouvrir le [tableau de bord Cloudflare](https://dash.cloudflare.com/) avec le compte destiné à TESTv1. Dans **Zero Trust**, choisir un nom d’équipe et le forfait **Free**. Cloudflare demande des coordonnées de paiement pour cette inscription et indique que le forfait Free n’est pas facturé. Le titulaire saisit ces informations dans Cloudflare. Arrêter si l’écran indique un prix ou un forfait payant. [Configuration officielle](https://developers.cloudflare.com/cloudflare-one/setup/)
+2. Garder Workers Free. Réserver le sous-domaine gratuit `workers.dev` si le tableau de bord le demande. Pour cette recette, aucune modification du DNS du musée. Reporter D1, R2 et GitHub Actions au jalon suivant. R2 a sa propre souscription et peut facturer les dépassements. [Sous-domaines Workers](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/) · [Tarifs R2](https://developers.cloudflare.com/r2/pricing/)
+
+## Worker de vérification isolé
+
+Après accord du propriétaire sur le déploiement gratuit, utiliser **Workers & Pages → Create application**. Créer un Worker `dday-editorial-testv1` de type **Hello World**. Si un déploiement initial est nécessaire pour ouvrir son tableau de bord, garder le modèle sans données privées. Ouvrir **Edit code**, utiliser [cloudflare-access-check.mjs](cloudflare-access-check.mjs) comme seul script et déployer. Le script affiche un texte fixe seulement lorsque Cloudflare fournit l’identité authentifiée côté serveur. Il refuse l’accès sans ce contexte. Il ne contient aucun brouillon, donnée privée, connexion de démonstration ni secret. Laisser **Preview URLs** désactivées et n’ajouter aucune route ni liaison avec l’atelier. [Création d’un Worker](https://developers.cloudflare.com/workers/get-started/dashboard/)
+
+Dans **Workers & Pages → dday-editorial-testv1 → Access → Protect this Worker behind Access**, choisir **All traffic** et **Apply Access**. Si l’assistant impose une règle de départ, utiliser une règle réservée au compte TESTv1 et la remplacer avant la recette. Dans **Zero Trust → Access → Applications**, ouvrir l’application créée et configurer une seule règle **Allow → Include → Emails** pour une ou deux adresses précises. Retirer toute règle plus large et garder **One-time PIN** comme méthode de connexion si un code par e-mail est souhaité. Configurer une session courte. Les adresses restent dans Cloudflare. [Protection du Worker](https://developers.cloudflare.com/workers/configuration/cloudflare-access/) · [Règles Access](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/) · [Code à usage unique](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/one-time-pin/)
+
+## Preuves attendues sur l’adresse HTTPS
+
+- En navigation privée, sans session, l’adresse `workers.dev` demande une connexion et le texte de confirmation reste absent.
+- Avec l’adresse autorisée, saisir le code reçu directement dans Cloudflare. Vérifier le texte « TESTv1 — Authentification Cloudflare Access confirmée. ».
+- Avec une seconde adresse contrôlée et absente de la liste, Cloudflare peut afficher le même message de demande de code. Vérifier que cette adresse ne reçoit pas de code et n’obtient jamais la réponse du Worker. La documentation précise qu’une demande de code sans saisie de code ne crée pas d’événement d’authentification.
+- Vérifier **Domains** et **Access** pour confirmer que tous les accès sont protégés, sans URL de prévisualisation active ni autre route. Après [déconnexion Access](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/session-management/#log-out-as-a-user) et expiration du délai documenté de révocation, l’adresse doit de nouveau demander une connexion.
+- Aucun identifiant, code, cookie ni en-tête d’identité dans les preuves à partager. Relever l’URL, le résultat et l’heure de chaque contrôle.
+
+Une fois l’essai HTTPS réussi, raccorder l’atelier sur un Worker protégé et contrôler ses API et ses fichiers avant d’intégrer D1, R2 et la publication. Le bouton public restera conditionné à l’atelier distant prêt. Le domaine historique pourra rester chez le bureau d’enregistrement actuel. Sa mise en service ultérieure exigera de vérifier le routage DNS, l’origine HTTPS et les chemins des QR codes séparément. [Domaines Pages](https://developers.cloudflare.com/pages/configuration/custom-domains/)
