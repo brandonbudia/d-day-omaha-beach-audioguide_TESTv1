@@ -32,14 +32,15 @@ function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-async function readBody(request: IncomingMessage): Promise<Record<string, unknown>> {
-  if (request.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+async function readBody(contentType: string | null | undefined, length: string | null | undefined,
+  parts: AsyncIterable<Uint8Array | string>): Promise<Record<string, unknown>> {
+  if (contentType?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     throw new LanguageRequestError(415, 'Format JSON attendu.');
   }
-  if (Number(request.headers['content-length']) > maxBodyBytes) throw new LanguageRequestError(413, 'Les observations dépassent 512 Kio.');
+  if (Number(length) > maxBodyBytes) throw new LanguageRequestError(413, 'Les observations dépassent 512 Kio.');
   const chunks: Buffer[] = [];
   let size = 0;
-  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+  for await (const chunk of parts) {
     const bytes = Buffer.from(chunk);
     size += bytes.length;
     if (size > maxBodyBytes) throw new LanguageRequestError(413, 'Les observations dépassent 512 Kio.');
@@ -162,21 +163,18 @@ async function privateDuration(readMedia: Context['readMedia'], media: Proposal)
   catch { throw new LanguageRequestError(422, 'Impossible de déterminer la durée du MP3 proposé.'); }
 }
 
-/** Mount only behind the normal editorial session and same-origin checks. */
-export async function handleEditorialLanguages(request: IncomingMessage, response: ServerResponse, context: Context): Promise<boolean> {
-  const url = new URL(request.url ?? '/', 'http://editor.invalid');
-  const read = request.method === 'GET' && url.pathname === '/api/languages';
-  const compare = request.method === 'POST' && url.pathname === '/api/languages/compare';
-  if (!read && !compare) return false;
+async function languageResult(method: string | undefined, url: URL, readJson: () => Promise<Record<string, unknown>>, context: Context) {
+  const read = method === 'GET' && url.pathname === '/api/languages';
+  const compare = method === 'POST' && url.pathname === '/api/languages/compare';
+  if (!read && !compare) return;
   try {
-    const data = compare ? await readBody(request) : { stationId: url.searchParams.get('stationId'), language: url.searchParams.get('language') };
+    const data = compare ? await readJson() : { stationId: url.searchParams.get('stationId'), language: url.searchParams.get('language') };
     const { stationId, language } = identity(data.stationId, data.language);
     const { publishedAudio, editableAudio, editableTranscript } = selectedStation(context, stationId, language);
     if (read) {
       const transcript = await publishedTranscript(context, stationId, language, publishedAudio);
-      json(response, 200, { version: 1, stationId, language,
-        published: { audio: publishedAudio, transcript }, draft: { audio: editableAudio, transcript: editableTranscript } });
-      return true;
+      return { status: 200, value: { version: 1, stationId, language,
+        published: { audio: publishedAudio, transcript }, draft: { audio: editableAudio, transcript: editableTranscript } } };
     }
     const { referenceSource } = data;
     if (referenceSource !== 'published' && referenceSource !== 'draft' && referenceSource !== 'manual') {
@@ -202,10 +200,41 @@ export async function handleEditorialLanguages(request: IncomingMessage, respons
     let comparison: ReturnType<typeof compareAlignment>;
     try { comparison = compareAlignment({ language, audio: { sha256: audioSha256, durationSeconds }, reference, observations: imported }); }
     catch (error) { throw new LanguageRequestError(422, (error as Error).message); }
-    json(response, 200, { version: 1, stationId, language, referenceSource, comparison });
+    return { status: 200, value: { version: 1, stationId, language, referenceSource, comparison } };
   } catch (error) {
     if (!(error instanceof LanguageRequestError)) throw error;
-    json(response, error.status, { error: error.message });
+    return { status: error.status, value: { error: error.message } };
   }
+}
+
+/** Mount only behind the normal editorial session and same-origin checks. */
+export async function handleEditorialLanguages(request: IncomingMessage, response: ServerResponse, context: Context): Promise<boolean> {
+  const url = new URL(request.url ?? '/', 'http://editor.invalid');
+  const result = await languageResult(request.method, url, () => readBody(request.headers['content-type'],
+    request.headers['content-length'], request.iterator({ destroyOnReturn: false })), context);
+  if (!result) return false;
+  json(response, result.status, result.value);
   return true;
+}
+
+async function* webBody(body: ReadableStream<Uint8Array> | null) {
+  if (!body) return;
+  const reader = body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      yield value;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+/** Used by HTTPS hosts after verifying the session and the request origin. */
+export async function editorialLanguageResponse(request: Request, context: Context) {
+  const result = await languageResult(request.method, new URL(request.url), () => readBody(request.headers.get('content-type'),
+    request.headers.get('content-length'), webBody(request.body)), context);
+  return result && Response.json(result.value, { status: result.status, headers: { 'Cache-Control': 'no-store' } });
 }

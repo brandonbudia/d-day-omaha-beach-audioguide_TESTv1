@@ -1,0 +1,10 @@
+{
+  "name": "dday-audioguide-testv1",
+  "compatibility_date": "2026-12-07",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./visitor",
+    "not_found_handling": "single-page-application"
+  }
+}

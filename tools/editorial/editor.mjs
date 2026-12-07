@@ -10,6 +10,7 @@ const proposals = new Map();
 let catalog, baseline, draft, storageKey, selected;
 let archived = false;
 let studio;
+let cloudflareSession = false;
 let pendingSaves = 0;
 let saveChain = Promise.resolve();
 let localChanges = false;
@@ -534,6 +535,10 @@ $('reload-draft').addEventListener('click', () => {
 
 $('sign-out').addEventListener('click', async () => {
   if ((hasUnsavedEdits() || languages.dirty() || localChanges || pendingSaves) && !window.confirm('Des saisies peuvent être perdues. Se déconnecter ?')) return;
+  if (cloudflareSession) {
+    window.location.replace('/cdn-cgi/access/logout');
+    return;
+  }
   try {
     await api('session/logout', 'POST');
     localChanges = false;
@@ -631,6 +636,12 @@ try {
   if (workspaceResponse.status !== 404) {
     const workspace = await workspaceResponse.json();
     if (!workspaceResponse.ok) throw new Error(workspace.error || 'Accès à l’atelier refusé.');
+    if (typeof workspace.cloudflareDraftScope === 'string' && /^[a-f0-9]{64}$/.test(workspace.cloudflareDraftScope)) {
+      cloudflareSession = true;
+      storageKey += ':' + workspace.cloudflareDraftScope;
+      $('sign-out').hidden = false;
+      $('editorial-hosted-browser').hidden = false;
+    }
     if (workspace.enabled !== false) {
       studio = workspace;
       if (workspace.draft) draft = validateDraft(workspace.draft, catalog);
