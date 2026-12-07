@@ -1,0 +1,132 @@
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readdir, readFile } from 'node:fs/promises';
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { editorialCatalog } from './catalogue';
+
+const [configPath, wrangler] = process.argv.slice(2);
+const account = process.env.CLOUDFLARE_ACCOUNT_ID;
+if (process.argv.length !== 4 || !isAbsolute(configPath) || !isAbsolute(wrangler) || account !== '99c7ae1f863e0451d885182a87552902') {
+  throw new Error('Indiquez le fichier de configuration absolu, Wrangler et le compte Cloudflare TESTv1.');
+}
+const config = JSON.parse(await readFile(configPath, 'utf8'));
+const workshop = config.name === 'dday-editorial-testv1';
+if ((!workshop && config.name !== 'dday-audioguide-testv1') || config.preview_urls !== false ||
+    config.workers_dev !== true || config.routes || (workshop ? config.assets || config.main !== 'worker.mjs' : config.assets.directory !== './visitor')) {
+  throw new Error('La configuration ne correspond pas au déploiement TESTv1 attendu.');
+}
+
+const types = new Map(Object.entries({ '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript', '.mjs': 'application/javascript', '.json': 'application/json', '.mp3': 'audio/mpeg',
+  '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' }));
+const publishedAudio = new Set(editorialCatalog.stations.flatMap((station) => station.audio
+  .filter((audio) => audio.status !== 'unavailable').map(({ url }) => url.split('?')[0])));
+async function visitorManifest(directory: string) {
+  const manifest: Record<string, { hash: string; size: number }> = Object.create(null);
+  const byHash = new Map<string, { file: string; type: string; size: number }>();
+  for (const entry of await readdir(directory, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const file = join(entry.parentPath, entry.name);
+    const url = '/' + relative(directory, file).split(sep).join('/');
+    const extension = extname(file);
+    const type = types.get(extension);
+    const visitorAsset = ['/index.html', '/manifest.json', '/robots.txt', '/fonts/opendyslexic/OFL.txt'].includes(url) ||
+      /^\/(?:sw|workbox-[a-f0-9]+|registerSW|offline-shell-worker-[a-f0-9]+)\.js$/.test(url) ||
+      (url.startsWith('/assets/') && !url.startsWith('/assets/aistudio/') && /^\.(?:js|css|png|webp|svg|woff2)$/.test(extension)) ||
+      (/^\/(?:images|icons)\//.test(url) && /^\.(?:png|webp|svg)$/.test(extension)) ||
+      (url.startsWith('/fonts/') && extension === '.woff2') || /^\/[^/]+\.(?:png|webp|svg)$/.test(url) || publishedAudio.has(url);
+    if (!type || !visitorAsset) continue;
+    const bytes = await readFile(file);
+    if (bytes.length > 25 * 1024 * 1024) throw new Error('Un fichier dépasse la limite des Assets Workers.');
+    const hash = createHash('sha256').update(bytes).update(extension).digest('hex').slice(0, 32);
+    manifest[url] = { hash, size: bytes.length };
+    byHash.set(hash, { file, type, size: bytes.length });
+  }
+  const required = ['/index.html', '/sw.js', '/manifest.json', ...publishedAudio];
+  if (required.some((url) => !manifest[url])) throw new Error('Le paquet ne contient pas tous les fichiers attendus.');
+  if (!Object.keys(manifest).some((url) => url.startsWith('/offline-shell-worker-'))) throw new Error('Le paquet ne contient pas le worker hors connexion.');
+  return { manifest, byHash };
+}
+
+const oauth = JSON.parse(execFileSync(process.execPath, [wrangler, 'auth', 'token', '--json'], { encoding: 'utf8',
+  stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, WRANGLER_SEND_METRICS: 'false',
+    WRANGLER_WRITE_LOGS: 'false', CLOUDFLARE_AUTH_USE_KEYRING: 'true',
+    CLOUDFLARE_AUTH_PROFILE: 'dday-testv1' } }));
+if (oauth.type !== 'oauth' || !oauth.token) throw new Error('Le profil OAuth TESTv1 est indisponible.');
+
+const api = `https://api.cloudflare.com/client/v4/accounts/${account}/workers`;
+const script = `/scripts/${config.name}`;
+async function call<T>(path: string, method: string, label: string, body?: string | FormData, token = oauth.token) {
+  const headers = new Headers({ Authorization: `Bearer ${token}` });
+  if (typeof body === 'string') headers.set('Content-Type', 'application/json');
+  const response = await fetch(api + path, { method, headers, body, redirect: 'error', signal: AbortSignal.timeout(180_000) });
+  const payload = await response.json() as { success?: boolean; result?: T; errors?: { code?: number }[] };
+  if (!response.ok || !payload.success) {
+    throw new Error(`${label} · HTTP ${response.status} · ${payload.errors?.map(({ code }) => code).filter(Boolean).join(', ') || 'aucun code Cloudflare'}`);
+  }
+  return { status: response.status, result: payload.result as T };
+}
+const listed = await call<{ id: string }[]>('/scripts', 'GET', 'Liste des Workers');
+if (listed.result.some(({ id }) => id === config.name) !== workshop) {
+  throw new Error('Le Worker privé doit exister et le nom du nouveau Worker public doit rester libre.');
+}
+async function visitorUpload() {
+  const { manifest, byHash } = await visitorManifest(resolve(dirname(configPath), config.assets.directory));
+  console.log(`${config.name} · ${Object.keys(manifest).length} fichiers autorisés`);
+  const session = await call<{ jwt: string; buckets: string[][] }>(`${script}/assets-upload-session`, 'POST', 'Manifeste des fichiers', JSON.stringify({ manifest }));
+  const pending = session.result.buckets.flat();
+  if (!pending.length) return session.result.jwt;
+  const batches: string[][] = [];
+  for (const bucket of session.result.buckets) {
+    let batch: string[] = [];
+    let size = 0;
+    for (const hash of bucket) {
+      const asset = byHash.get(hash);
+      if (!asset) throw new Error('Cloudflare a demandé un fichier hors du manifeste.');
+      if (batch.length && size + asset.size > 12 * 1024 * 1024) {
+        batches.push(batch);
+        batch = [];
+        size = 0;
+      }
+      batch.push(hash);
+      size += asset.size;
+    }
+    if (batch.length) batches.push(batch);
+  }
+  let sent = 0;
+  for (const batch of batches) {
+    const form = new FormData();
+    for (const hash of batch) {
+      const { file, type } = byHash.get(hash)!;
+      form.set(hash, new Blob([(await readFile(file)).toString('base64')], { type }), hash);
+    }
+    const uploadFiles = () => call<{ jwt?: string } | null>('/assets/upload?base64=true', 'POST', 'Téléversement des fichiers', form, session.result.jwt);
+    let uploaded;
+    try { uploaded = await uploadFiles(); }
+    catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      uploaded = await uploadFiles();
+    }
+    sent += batch.length;
+    if (sent % 10 < batch.length || sent === pending.length) console.log(`${sent} / ${pending.length} fichiers transférés`);
+    if (uploaded.status === 201 && uploaded.result?.jwt) return uploaded.result.jwt;
+  }
+  throw new Error('Cloudflare n’a pas confirmé le transfert complet.');
+}
+
+const metadata = {
+  compatibility_date: config.compatibility_date,
+  annotations: { 'workers/message': 'TESTv1 · raccordement atelier et connexion' },
+  ...(workshop
+    ? { main_module: 'worker.mjs', compatibility_flags: ['nodejs_compat'], bindings: [], keep_assets: false, observability: { enabled: false } }
+    : { assets: { jwt: await visitorUpload(), config: { not_found_handling: 'single-page-application' } } }),
+};
+const upload = new FormData();
+upload.set('metadata', JSON.stringify(metadata));
+if (workshop) upload.set('worker.mjs', new Blob([await readFile(join(dirname(configPath), 'worker.mjs'))], { type: 'application/javascript+module' }), 'worker.mjs');
+const deployed = await call<{ id: string; deployment_id: string }>(script, 'PUT', 'Publication du Worker', upload);
+console.log(`Publication HTTP ${deployed.status} · ${deployed.result.id} · ${deployed.result.deployment_id ?? ''}`);
+const domain = await call<{ enabled: boolean; previews_enabled: boolean }>(`${script}/subdomain`, 'POST', 'URL HTTPS du Worker',
+  JSON.stringify({ enabled: true, previews_enabled: false }));
+if (!domain.result.enabled || domain.result.previews_enabled) throw new Error('L’état de l’URL ne correspond pas au réglage attendu.');
+console.log('workers.dev actif, URL de version désactivées.');
