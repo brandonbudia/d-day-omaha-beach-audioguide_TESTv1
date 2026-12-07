@@ -19,7 +19,8 @@ let publicationBusy = false;
 let autoSaveTimer;
 let publicationTimer;
 
-const storagePlace = () => studio?.remote || studio?.cloudflareSharedDrafts ? 'à distance' : 'sur ce poste';
+const sharedDraft = () => studio?.remote || studio?.cloudflareSharedDrafts;
+const storagePlace = () => sharedDraft() ? 'à distance' : 'sur ce poste';
 const hasMediaStore = () => studio && !studio.cloudflareSharedDrafts;
 
 function status(message, error = false) {
@@ -43,8 +44,10 @@ function canLeave() {
 async function api(path, method = 'GET', value) {
   const response = await fetch('/api/' + path, {
     method,
+    ...(cloudflareVisitorUrl && { redirect: 'manual' }),
     ...(value !== undefined ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value) } : {}),
   });
+  if (response.type === 'opaqueredirect') throw new Error('La session a expiré. Exportez votre travail avant de vous reconnecter.');
   const result = await response.json();
   if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status });
   return result;
@@ -107,7 +110,7 @@ function render() {
   renderPublication();
   const changes = summarizeDraft(draft, catalog);
   const activeCount = draft.stations.length - changes.archived.length;
-  $('summary').textContent = `${activeCount} actives · ${changes.archived.length} archivées · ${changes.created.length} nouvelles · ${changes.edited.length} modifiées · ${changes.mediaCount} média(s) proposé(s)${changes.reordered ? ' · ordre modifié' : ''}. ${studio?.remote ? 'Brouillon partagé.' : 'Brouillon local.'}`;
+  $('summary').textContent = `${activeCount} actives · ${changes.archived.length} archivées · ${changes.created.length} nouvelles · ${changes.edited.length} modifiées · ${changes.mediaCount} média(s) proposé(s)${changes.reordered ? ' · ordre modifié' : ''}. ${sharedDraft() ? 'Brouillon partagé.' : 'Brouillon local.'}`;
   renderList();
   const station = currentStation();
   $('editor').hidden = !station;
@@ -709,7 +712,7 @@ try {
       displayVersions(workspace.active);
     }
   }
-  if (!studio?.remote && !studio?.cloudflareSharedDrafts && !studio?.draft) {
+  if (!sharedDraft() && !studio?.draft) {
     try {
       const saved = localStorage.getItem(storageKey);
       if (saved) draft = validateDraft(JSON.parse(saved), catalog);
