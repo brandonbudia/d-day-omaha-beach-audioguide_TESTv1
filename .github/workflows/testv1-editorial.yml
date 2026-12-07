@@ -1,0 +1,43 @@
+name: Recette éditoriale TESTv1
+
+on:
+  push:
+    branches:
+      - codex/overnight-audio-highlight
+    paths:
+      - .github/workflows/testv1-editorial.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testv1-editorial-recipe
+  cancel-in-progress: false
+
+jobs:
+  recipe:
+    if: github.repository == 'brandonbudia/d-day-omaha-beach-audioguide_TESTv1' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci --no-audit --no-fund
+      - name: Vérifier FFmpeg avec un signal synthétique
+        run: |
+          target="$RUNNER_TEMP/editorial-testv1-tone.mp3"
+          ffmpeg -nostdin -v error -f lavfi -i 'sine=frequency=440:duration=1' -codec:a libmp3lame "$target"
+          node --import tsx --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { readFile } from "node:fs/promises";
+            import { decodeMp3WithFfmpeg } from "./tools/editorial/audio-duration.ts";
+            const bytes = await readFile(process.argv[1]);
+            assert((await decodeMp3WithFfmpeg(bytes, 2)) > 0);
+          ' "$target"
+      - name: Construire, activer et restaurer les versions de recette isolées
+        run: node --import tsx --test tests/browser/editorial-publication.test.mjs tests/editorial-remote-publication.test.ts
