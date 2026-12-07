@@ -28,8 +28,20 @@ test('the normal sign-in goes to the existing editor and the protected API reuse
   assert.ok(language.published.transcript.paragraphs.length);
   const studio = await (await get('/api/studio')).json();
   assert.equal(studio.enabled, false);
+  assert.equal(studio.visitorUrl, 'https://dday-audioguide-testv1.brandonbudia19.workers.dev/');
   assert.match(studio.cloudflareDraftScope, /^[a-f0-9]{64}$/);
   assert.doesNotMatch(JSON.stringify(studio), /admin@example\.test/);
+});
+
+test('workshop provides only the configured HTTPS home as logout destination', async () => {
+  const env = { ASSETS: { fetch: async () => assert.fail('the session API does not read assets') },
+    VISITOR_HOME_URL: 'https://musee.example.test/audioguide/' };
+  const request = new Request(`${origin}/api/studio?returnTo=https://unexpected.example.test/`);
+  const session = await workshop.fetch(request, env, signedIn);
+  assert.equal((await session.json()).visitorUrl, env.VISITOR_HOME_URL);
+  for (const invalid of ['http://musee.example.test/', 'https://admin:secret@musee.example.test/', 'https://musee.example.test/?a=b']) {
+    assert.equal((await workshop.fetch(request, { ...env, VISITOR_HOME_URL: invalid }, signedIn)).status, 503);
+  }
 });
 
 test('workshop rejects cross-origin comparison and shared draft writes in this deployment', async () => {

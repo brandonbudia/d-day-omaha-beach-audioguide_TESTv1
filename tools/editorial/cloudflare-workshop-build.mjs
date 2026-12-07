@@ -18,8 +18,8 @@ const contents = `
   import workshop from './cloudflare-workshop.ts';
   const assets = new Map(${JSON.stringify(assets)});
   export default {
-    fetch(request, _env, context) {
-      return workshop.fetch(request, { ASSETS: { async fetch(assetRequest) {
+    fetch(request, env, context) {
+      return workshop.fetch(request, { ...env, ASSETS: { async fetch(assetRequest) {
         const asset = assets.get(new URL(assetRequest.url).pathname);
         if (!asset) return new Response(null, { status: 404 });
         return new Response(assetRequest.method === 'HEAD' ? null : asset.text,
@@ -33,5 +33,6 @@ await build({ stdin: { contents, resolveDir: source }, outfile: join(output, 'wo
 const config = {
   name: 'dday-editorial-testv1', main: 'worker.mjs', compatibility_date: '2026-12-07', compatibility_flags: ['nodejs_compat'],
   workers_dev: true, preview_urls: false, observability: { enabled: false },
+  ...(process.env.DDAY_EDITORIAL_VISITOR_HOME_URL && { vars: { VISITOR_HOME_URL: process.env.DDAY_EDITORIAL_VISITOR_HOME_URL } }),
 };
 await writeFile(join(output, 'wrangler.json'), JSON.stringify(config, null, 2) + '\n', { flag: 'wx' });

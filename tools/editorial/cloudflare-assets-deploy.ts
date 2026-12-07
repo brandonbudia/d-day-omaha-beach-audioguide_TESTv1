@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { editorialCatalog } from './catalogue';
+import { visitorHomeUrl } from './cloudflare-workshop';
 
 const [configPath, wrangler] = process.argv.slice(2);
 const account = process.env.CLOUDFLARE_ACCOUNT_ID;
@@ -118,7 +119,10 @@ const metadata = {
   compatibility_date: config.compatibility_date,
   annotations: { 'workers/message': 'TESTv1 · raccordement atelier et connexion' },
   ...(workshop
-    ? { main_module: 'worker.mjs', compatibility_flags: ['nodejs_compat'], bindings: [], keep_assets: false, observability: { enabled: false } }
+    ? { main_module: 'worker.mjs', compatibility_flags: ['nodejs_compat'],
+      bindings: config.vars?.VISITOR_HOME_URL === undefined ? []
+        : [{ name: 'VISITOR_HOME_URL', type: 'plain_text', text: visitorHomeUrl(config.vars.VISITOR_HOME_URL) }],
+      keep_assets: false, observability: { enabled: false } }
     : { assets: { jwt: await visitorUpload(), config: { not_found_handling: 'single-page-application' } } }),
 };
 const upload = new FormData();

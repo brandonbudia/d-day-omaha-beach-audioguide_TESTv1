@@ -10,7 +10,7 @@ const proposals = new Map();
 let catalog, baseline, draft, storageKey, selected;
 let archived = false;
 let studio;
-let cloudflareSession = false;
+let cloudflareVisitorUrl;
 let pendingSaves = 0;
 let saveChain = Promise.resolve();
 let localChanges = false;
@@ -535,8 +535,14 @@ $('reload-draft').addEventListener('click', () => {
 
 $('sign-out').addEventListener('click', async () => {
   if ((hasUnsavedEdits() || languages.dirty() || localChanges || pendingSaves) && !window.confirm('Des saisies peuvent être perdues. Se déconnecter ?')) return;
-  if (cloudflareSession) {
-    window.location.replace('/cdn-cgi/access/logout');
+  if (cloudflareVisitorUrl) {
+    const signOut = $('sign-out');
+    signOut.disabled = true;
+    try { await signOutFromAccess(); }
+    catch (error) {
+      status(error.message, true);
+      signOut.disabled = false;
+    }
     return;
   }
   try {
@@ -544,6 +550,28 @@ $('sign-out').addEventListener('click', async () => {
     localChanges = false;
     window.location.replace(studio.visitorUrl ?? '/connexion');
   } catch (error) { status(error.message, true); }
+});
+
+async function signOutFromAccess() {
+  const options = { cache: 'no-store', credentials: 'same-origin', redirect: 'manual' };
+  const logout = await fetch('/cdn-cgi/access/logout', options);
+  if (!logout.ok && logout.type !== 'opaqueredirect') throw new Error('Cloudflare Access n’a pas confirmé la déconnexion.');
+  const session = await fetch('/api/studio', options);
+  if (session.type !== 'opaqueredirect' && session.status !== 401 && session.status !== 403) {
+    throw new Error('La fermeture de la session n’a pas pu être vérifiée.');
+  }
+  localChanges = false;
+  window.location.replace(cloudflareVisitorUrl);
+}
+
+window.addEventListener('pagehide', () => {
+  if (!cloudflareVisitorUrl) return;
+  document.body.hidden = true;
+  document.body.inert = true;
+});
+
+window.addEventListener('pageshow', (event) => {
+  if (cloudflareVisitorUrl && event.persisted) window.location.reload();
 });
 
 const languages = setupLanguageEditor({
@@ -637,7 +665,7 @@ try {
     const workspace = await workspaceResponse.json();
     if (!workspaceResponse.ok) throw new Error(workspace.error || 'Accès à l’atelier refusé.');
     if (typeof workspace.cloudflareDraftScope === 'string' && /^[a-f0-9]{64}$/.test(workspace.cloudflareDraftScope)) {
-      cloudflareSession = true;
+      cloudflareVisitorUrl = workspace.visitorUrl;
       storageKey += ':' + workspace.cloudflareDraftScope;
       $('sign-out').hidden = false;
       $('editorial-hosted-browser').hidden = false;

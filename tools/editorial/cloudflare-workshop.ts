@@ -11,7 +11,15 @@ const media = new Set(editorialCatalog.stations.flatMap((station) => [
 ]));
 
 type Context = { access?: { getIdentity(): Promise<{ email?: unknown; user_uuid?: unknown } | null> } };
-type Env = { ASSETS: { fetch(request: Request): Promise<Response> } };
+type Env = { ASSETS: { fetch(request: Request): Promise<Response> }; VISITOR_HOME_URL?: string };
+
+export function visitorHomeUrl(value = visitorOrigin) {
+  const url = new URL(value);
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+    throw new Error('URL HTTPS de retour invalide.');
+  }
+  return url.href;
+}
 
 function protect(response: Response) {
   const headers = new Headers(response.headers);
@@ -50,7 +58,8 @@ async function serve(request: Request, env: Env, context: Context) {
   if (url.pathname === '/api/studio') {
     const subject = typeof identity.user_uuid === 'string' && identity.user_uuid ? identity.user_uuid : identity.email.trim().toLowerCase();
     const cloudflareDraftScope = createHash('sha256').update(subject).digest('hex');
-    return reply(200, JSON.stringify({ enabled: false, cloudflareDraftScope }), { 'Content-Type': 'application/json; charset=utf-8' });
+    return reply(200, JSON.stringify({ enabled: false, cloudflareDraftScope, visitorUrl: visitorHomeUrl(env.VISITOR_HOME_URL) }),
+      { 'Content-Type': 'application/json; charset=utf-8' });
   }
   const path = url.pathname === '/' ? '/index.html' : url.pathname;
   if (files.has(path)) {
