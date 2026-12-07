@@ -28,6 +28,13 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - run: npm ci --no-audit --no-fund
+      - name: Fournir FFmpeg sur le runner standard
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version | sed -n '1p'
       - name: Vérifier FFmpeg avec un signal synthétique
         run: |
           target="$RUNNER_TEMP/editorial-testv1-tone.mp3"
