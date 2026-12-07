@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { editorialCatalog } from './catalogue';
 import { editorialLanguageResponse } from './language-api';
 import { readSharedDraft, writeSharedDraft, type DraftDatabase } from './d1-draft';
+import { createCloudflareMedia } from './cloudflare-media';
 
 const workshopOrigin = 'https://dday-editorial-testv1.brandonbudia19.workers.dev';
 const visitorOrigin = 'https://dday-audioguide-testv1.brandonbudia19.workers.dev';
@@ -12,7 +13,13 @@ const media = new Set(editorialCatalog.stations.flatMap((station) => [
 ]));
 
 type Context = { access?: { getIdentity(): Promise<{ email?: unknown; user_uuid?: unknown } | null> } };
-type Env = { ASSETS: { fetch(request: Request): Promise<Response> }; VISITOR_HOME_URL?: string; EDITORIAL_DRAFTS?: DraftDatabase };
+type Env = {
+  ASSETS: { fetch(request: Request): Promise<Response> };
+  VISITOR_HOME_URL?: string;
+  EDITORIAL_DRAFTS?: DraftDatabase;
+  MEDIA_STORAGE_URL?: string;
+  MEDIA_STORAGE_KEY?: string;
+};
 
 export function visitorHomeUrl(value = visitorOrigin) {
   const url = new URL(value);
@@ -50,9 +57,17 @@ async function serve(request: Request, env: Env, context: Context) {
     return Response.json({ error: 'Origine refusée.' }, { status: 403 });
   }
   const database = env.EDITORIAL_DRAFTS;
+  const mediaStore = database && env.MEDIA_STORAGE_URL && env.MEDIA_STORAGE_KEY
+    ? createCloudflareMedia(database, env.MEDIA_STORAGE_URL, env.MEDIA_STORAGE_KEY) : undefined;
   if (url.pathname === '/api/draft' && request.method === 'PUT' && database) return writeSharedDraft(database, request);
+  if (mediaStore && url.pathname === '/api/media' && request.method === 'POST') return mediaStore.upload(request, url.searchParams.get('kind'));
+  const mediaHash = /^\/api\/media\/([a-f0-9]{64})$/.exec(url.pathname)?.[1];
+  if (mediaStore && mediaHash && (request.method === 'GET' || head)) {
+    return await mediaStore.read(mediaHash, head ? 'HEAD' : 'GET', request.headers.get('Range')) ?? reply(404, 'Média introuvable.');
+  }
   if (url.pathname === '/api/languages' || url.pathname === '/api/languages/compare') {
-    const language = await editorialLanguageResponse(request, { catalog: editorialCatalog, draft: database ? (await readSharedDraft(database)).draft : null });
+    const language = await editorialLanguageResponse(request, { catalog: editorialCatalog, draft: database ? (await readSharedDraft(database)).draft : null,
+      readMedia: mediaStore ? (sha256) => mediaStore.read(sha256) : undefined });
     if (language) return language;
   }
   if (request.method !== 'GET' && !head) return reply(405, 'Méthode refusée.', { Allow: 'GET, HEAD' });
@@ -63,7 +78,7 @@ async function serve(request: Request, env: Env, context: Context) {
     const cloudflareDraftScope = createHash('sha256').update(subject).digest('hex');
     const shared = database && !head ? await readSharedDraft(database) : undefined;
     return reply(200, JSON.stringify({ enabled: !!database, cloudflareDraftScope, visitorUrl: visitorHomeUrl(env.VISITOR_HOME_URL),
-      ...(shared && { ...shared, cloudflareSharedDrafts: true, versions: [], active: null, unreadable: [], canPreview: false, canActivate: false }) }),
+      ...(shared && { ...shared, cloudflareSharedDrafts: true, cloudflareMedia: !!mediaStore, versions: [], active: null, unreadable: [], canPreview: false, canActivate: false }) }),
       { 'Content-Type': 'application/json; charset=utf-8' });
   }
   const path = url.pathname === '/' ? '/index.html' : url.pathname;

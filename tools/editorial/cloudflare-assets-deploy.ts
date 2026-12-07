@@ -4,6 +4,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { editorialCatalog } from './catalogue';
 import { visitorHomeUrl } from './cloudflare-workshop';
+import { privateStorageOrigin } from './cloudflare-media';
 
 const [configPath, wrangler] = process.argv.slice(2);
 const account = process.env.CLOUDFLARE_ACCOUNT_ID;
@@ -127,9 +128,10 @@ const metadata = {
     ? { main_module: 'worker.mjs', compatibility_flags: ['nodejs_compat'],
       bindings: [
         ...(config.vars?.VISITOR_HOME_URL === undefined ? [] : [{ name: 'VISITOR_HOME_URL', type: 'plain_text', text: visitorHomeUrl(config.vars.VISITOR_HOME_URL) }]),
+        ...(config.vars?.MEDIA_STORAGE_URL === undefined ? [] : [{ name: 'MEDIA_STORAGE_URL', type: 'plain_text', text: privateStorageOrigin(config.vars.MEDIA_STORAGE_URL) }]),
         ...(database ? [{ name: 'EDITORIAL_DRAFTS', type: 'd1', id: database.database_id }] : []),
       ],
-      keep_assets: false, observability: { enabled: false } }
+      keep_assets: false, keep_bindings: ['secret_text'], observability: { enabled: false } }
     : { assets: { jwt: await visitorUpload(), config: { not_found_handling: 'single-page-application' } } }),
 };
 const upload = new FormData();

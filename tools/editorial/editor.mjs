@@ -21,7 +21,7 @@ let publicationTimer;
 
 const sharedDraft = () => studio?.remote || studio?.cloudflareSharedDrafts;
 const storagePlace = () => sharedDraft() ? 'à distance' : 'sur ce poste';
-const hasMediaStore = () => studio && !studio.cloudflareSharedDrafts;
+const hasMediaStore = () => studio && (!studio.cloudflareSharedDrafts || studio.cloudflareMedia);
 
 function status(message, error = false) {
   $('status').textContent = message;
@@ -203,7 +203,7 @@ function renderMedia() {
   if (source && audio.getAttribute('src') !== source) audio.src = source;
   if (!source && audio.hasAttribute('src')) { audio.removeAttribute('src'); audio.load(); }
   audio.hidden = !source;
-  $('inspect-audio').hidden = !hasMediaStore() || !proposedAudio || !candidate;
+  $('inspect-audio').hidden = !hasMediaStore() || studio?.cloudflareSharedDrafts || !proposedAudio || !candidate;
   $('inspect-audio-result').textContent = '';
   const item = (content) => {
     const node = document.createElement('li');
@@ -383,8 +383,10 @@ async function uploadMedia(file, kind) {
   }
   const response = await fetch('/api/media?kind=' + kind, {
     method: 'POST', body: file,
+    ...(cloudflareVisitorUrl && { redirect: 'manual' }),
     headers: { 'Content-Type': 'application/octet-stream', 'X-Editorial-File': encodeURIComponent(file.name) },
   });
+  if (response.type === 'opaqueredirect') throw new Error('La session a expiré. Reconnectez-vous avant de reprendre l’envoi.');
   const result = await response.json();
   if (!response.ok) throw new Error(result.error);
   return result;
@@ -688,6 +690,7 @@ try {
       $('editorial-hosted-browser').hidden = !!workspace.cloudflareSharedDrafts;
       if (workspace.cloudflareSharedDrafts) {
         $('editorial-hosted-shared').hidden = false;
+        if (workspace.cloudflareMedia) $('editorial-hosted-shared').textContent = 'TESTv1 · Brouillon et médias privés partagés avec les comptes autorisés.';
         try { $('export-local-draft').hidden = !localStorage.getItem(storageKey); } catch { /* Local storage may be disabled. */ }
       }
     }
