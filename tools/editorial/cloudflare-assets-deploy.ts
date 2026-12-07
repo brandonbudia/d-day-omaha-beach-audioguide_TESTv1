@@ -12,9 +12,14 @@ if (process.argv.length !== 4 || !isAbsolute(configPath) || !isAbsolute(wrangler
 }
 const config = JSON.parse(await readFile(configPath, 'utf8'));
 const workshop = config.name === 'dday-editorial-testv1';
+const database = config.d1_databases?.[0];
 if ((!workshop && config.name !== 'dday-audioguide-testv1') || config.preview_urls !== false ||
     config.workers_dev !== true || config.routes || (workshop ? config.assets || config.main !== 'worker.mjs' : config.assets.directory !== './visitor')) {
   throw new Error('La configuration ne correspond pas au déploiement TESTv1 attendu.');
+}
+if (config.d1_databases && (!workshop || config.d1_databases.length !== 1 || database.binding !== 'EDITORIAL_DRAFTS' ||
+    database.database_name !== 'dday-editorial-testv1-drafts' || database.database_id !== '4f588761-c383-4e34-b605-0833e1e48254')) {
+  throw new Error('Liaison D1 hors du périmètre TESTv1.');
 }
 
 const types = new Map(Object.entries({ '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
@@ -120,8 +125,10 @@ const metadata = {
   annotations: { 'workers/message': 'TESTv1 · raccordement atelier et connexion' },
   ...(workshop
     ? { main_module: 'worker.mjs', compatibility_flags: ['nodejs_compat'],
-      bindings: config.vars?.VISITOR_HOME_URL === undefined ? []
-        : [{ name: 'VISITOR_HOME_URL', type: 'plain_text', text: visitorHomeUrl(config.vars.VISITOR_HOME_URL) }],
+      bindings: [
+        ...(config.vars?.VISITOR_HOME_URL === undefined ? [] : [{ name: 'VISITOR_HOME_URL', type: 'plain_text', text: visitorHomeUrl(config.vars.VISITOR_HOME_URL) }]),
+        ...(database ? [{ name: 'EDITORIAL_DRAFTS', type: 'd1', id: database.database_id }] : []),
+      ],
       keep_assets: false, observability: { enabled: false } }
     : { assets: { jwt: await visitorUpload(), config: { not_found_handling: 'single-page-application' } } }),
 };

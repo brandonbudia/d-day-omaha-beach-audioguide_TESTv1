@@ -19,7 +19,7 @@ Dans **Zero Trust → Access controls → Policies**, créer une règle dédiée
 
 ## Raccordement TESTv1
 
-Le Worker protégé sert les fichiers existants de l’atelier, le catalogue et les API de langue. Le brouillon reste dans le navigateur, séparé par compte, et peut être importé et exporté. Les médias publiés viennent de l’audioguide TESTv1. Les écritures partagées, la compilation, la publication et la restauration en ligne restent à raccorder. Les autres modes de l’atelier gardent leur fonctionnement.
+Le Worker protégé sert les fichiers existants de l’atelier, le catalogue et les API de langue. Les médias publiés viennent de l’audioguide TESTv1. La compilation, la publication et la restauration en ligne restent à raccorder. Les autres modes de l’atelier gardent leur fonctionnement.
 
 Dans un dossier de préparation hors du dépôt, créer le sous-dossier `admin` avec `node tools/editorial/cloudflare-workshop-build.mjs <chemin-absolu-vers-admin>`. Le module embarque les six fichiers existants. L’absence de liaison Static Assets sur le Worker privé permet à Cloudflare de fournir `ctx.access` à chaque requête. Chaque réponse de l’atelier est servie après vérification de l’identité. Vérifier la règle Access sur **All traffic** avant le déploiement. Laisser les URL de version désactivées. [Limites de `ctx.access`](https://developers.cloudflare.com/workers/configuration/cloudflare-access/#ctxaccess-limitations)
 
@@ -30,3 +30,9 @@ Le bouton **Connexion** de l’[audioguide TESTv1](https://dday-audioguide-testv
 ## Retour à l’audioguide après déconnexion
 
 Avant la construction du Worker, `DDAY_EDITORIAL_VISITOR_HOME_URL` permet de configurer l’adresse HTTPS de retour. L’adresse de l’accueil public TESTv1 est la valeur par défaut. Cloudflare a refusé le paramètre `returnTo` entre les deux hôtes `workers.dev`. L’atelier appelle la route officielle `/cdn-cgi/access/logout` sur son propre hôte, vérifie que l’API protégée demande une authentification, puis remplace la page par l’accueil. Le navigateur recharge toute page d’atelier restaurée depuis son cache de navigation pour refaire le contrôle Access. [Déconnexion Access](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/session-management/#log-out-as-a-user)
+
+## Brouillon partagé avec D1 Free
+
+La base `dday-editorial-testv1-drafts` est réservée à TESTv1, en juridiction Union européenne. Le schéma [0001_draft.sql](d1/0001_draft.sql) doit être appliqué avant le premier déploiement. Renseigner `DDAY_EDITORIAL_D1_ID` à la construction pour associer `EDITORIAL_DRAFTS` au seul Worker privé. La liaison absente laisse fonctionner le mode navigateur antérieur. [Limites D1](https://developers.cloudflare.com/d1/platform/limits/)
+
+Les comptes autorisés partagent un brouillon de 1 Mio maximum. La sauvegarde valide le catalogue et compare atomiquement la révision. Si une personne a déjà sauvegardé, la seconde reçoit un conflit et peut exporter son travail avant de recharger. Les brouillons locaux antérieurs restent dans le navigateur et peuvent être exportés puis importés explicitement. Les fichiers binaires proposés sont à conserver séparément.

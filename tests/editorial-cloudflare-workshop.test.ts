@@ -48,6 +48,6 @@ test('workshop rejects cross-origin comparison and shared draft writes in this d
   const env = { ASSETS: { fetch: async () => assert.fail('the request must not read an asset') } };
   const compare = new Request(`${origin}/api/languages/compare`, { method: 'POST', headers: { Origin: 'https://other.example.test' } });
   assert.equal((await workshop.fetch(compare, env, signedIn)).status, 403);
-  const draft = new Request(`${origin}/api/draft`, { method: 'PUT' });
+  const draft = new Request(`${origin}/api/draft`, { method: 'PUT', headers: { Origin: origin } });
   assert.equal((await workshop.fetch(draft, env, signedIn)).status, 405);
 });

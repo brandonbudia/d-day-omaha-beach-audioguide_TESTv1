@@ -19,7 +19,8 @@ let publicationBusy = false;
 let autoSaveTimer;
 let publicationTimer;
 
-const storagePlace = () => studio?.remote ? 'à distance' : 'sur ce poste';
+const storagePlace = () => studio?.remote || studio?.cloudflareSharedDrafts ? 'à distance' : 'sur ce poste';
+const hasMediaStore = () => studio && !studio.cloudflareSharedDrafts;
 
 function status(message, error = false) {
   $('status').textContent = message;
@@ -168,7 +169,7 @@ function renderList() {
 
 const proposalKey = (id, { kind, language, sha256 }) => `${id}:${kind}:${language}:${sha256}`;
 const proposalUrl = (id, proposal) => proposal && (proposals.get(proposalKey(id, proposal)) ??
-  (studio ? `/api/media/${proposal.sha256}` : undefined));
+  (hasMediaStore() ? `/api/media/${proposal.sha256}` : undefined));
 
 function renderPreview() {
   const original = baseline.get(selected);
@@ -199,7 +200,7 @@ function renderMedia() {
   if (source && audio.getAttribute('src') !== source) audio.src = source;
   if (!source && audio.hasAttribute('src')) { audio.removeAttribute('src'); audio.load(); }
   audio.hidden = !source;
-  $('inspect-audio').hidden = !studio || !proposedAudio || !candidate;
+  $('inspect-audio').hidden = !hasMediaStore() || !proposedAudio || !candidate;
   $('inspect-audio-result').textContent = '';
   const item = (content) => {
     const node = document.createElement('li');
@@ -212,7 +213,7 @@ function renderMedia() {
     const category = kind === 'image' ? 'Couverture' : `Audio ${language.toUpperCase()}`;
     const node = item(`${category} · ${name} · ${kilobytes(bytes)}${credit ? ` · ${credit}` : ''} · SHA-256 ${sha256}`);
     if (!proposalUrl(selected, proposal)) node.append(' · Fichier à sélectionner de nouveau pour l’aperçu.');
-    if (studio) {
+    if (hasMediaStore()) {
       const download = document.createElement('a');
       download.href = proposalUrl(selected, proposal);
       download.download = name;
@@ -347,7 +348,7 @@ $('media-form').addEventListener('submit', async (event) => {
   submit.disabled = true;
   try {
     status('Vérification du fichier…');
-    const media = studio ? await uploadMedia(file, kind) : await inspectMedia(file, kind);
+    const media = hasMediaStore() ? await uploadMedia(file, kind) : await inspectMedia(file, kind);
     const next = structuredClone(draft);
     const station = next.stations.find((item) => item.id === id);
     if (!station || station.archived || id !== selected || $('media-file').files[0] !== file || hasUnsavedEdits() || languages.dirty()) {
@@ -359,7 +360,7 @@ $('media-form').addEventListener('submit', async (event) => {
     station.media.push(proposal);
     const validated = validateDraft(next, catalog);
     if (previous && previous.sha256 !== media.sha256) removeProposalUrl(id, previous);
-    if (!studio && !proposalUrl(id, proposal)) proposals.set(proposalKey(id, proposal), URL.createObjectURL(file.slice(0, file.size, media.mime)));
+    if (!hasMediaStore() && !proposalUrl(id, proposal)) proposals.set(proposalKey(id, proposal), URL.createObjectURL(file.slice(0, file.size, media.mime)));
     updateDraft(validated, 'Proposition jointe au brouillon. L’original reste disponible.');
     $('media-form').reset();
     syncMediaInput();
@@ -407,19 +408,32 @@ $('draft-file').addEventListener('change', async (event) => {
     languages.refresh(true);
   } catch (error) { status(`Impossible d’ouvrir le brouillon. ${error.message}`, true); }
 });
+function downloadDraft(content, name) {
+  const blob = new Blob([content], { type: 'application/json' });
+  if (blob.size > MAX_DRAFT_BYTES) throw new Error('Le brouillon dépasse 1 Mio.');
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 $('export').addEventListener('click', () => {
   try {
     if (hasUnsavedEdits()) throw new Error('Enregistrez la station avant d’exporter le brouillon.');
     const content = JSON.stringify(validateDraft(draft, catalog), null, 2);
-    const blob = new Blob([content], { type: 'application/json' });
-    if (blob.size > MAX_DRAFT_BYTES) throw new Error('Le brouillon dépasse 1 Mio.');
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'd-day-omaha-brouillon.json';
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    downloadDraft(content, 'd-day-omaha-brouillon.json');
     status('Brouillon exporté. Transmettez les fichiers médias proposés séparément pour revue.');
+  } catch (error) { status(error.message, true); }
+});
+
+$('export-local-draft').addEventListener('click', () => {
+  try {
+    const saved = localStorage.getItem(storageKey);
+    if (!saved) throw new Error('Aucun brouillon local disponible.');
+    downloadDraft(saved, 'd-day-omaha-brouillon-navigateur.json');
+    status('Brouillon de ce navigateur exporté.');
   } catch (error) { status(error.message, true); }
 });
 
@@ -583,7 +597,7 @@ const languages = setupLanguageEditor({
     const publishedAudio = original?.audio.find((track) => track.language === language);
     const proposal = station.media.find((item) => item.kind === 'audio' && item.language === language);
     const mediaUrl = proposal ? proposalUrl(station.id, proposal) : publishedAudio?.status !== 'unavailable' ? publishedAudio?.url : '';
-    return { station, original, language, publishedAudio, proposal, mediaUrl, studio: !!studio,
+    return { station, original, language, publishedAudio, proposal, mediaUrl, studio: !!studio && (!proposal || !!hasMediaStore()),
       sha256: proposal?.sha256 ?? (publishedAudio?.status === 'ready' ? publishedAudio.sha256 : ''), corpusRevision: catalog.revision };
   },
   save(id, kind, language, value) {
@@ -668,7 +682,11 @@ try {
       cloudflareVisitorUrl = workspace.visitorUrl;
       storageKey += ':' + workspace.cloudflareDraftScope;
       $('sign-out').hidden = false;
-      $('editorial-hosted-browser').hidden = false;
+      $('editorial-hosted-browser').hidden = !!workspace.cloudflareSharedDrafts;
+      if (workspace.cloudflareSharedDrafts) {
+        $('editorial-hosted-shared').hidden = false;
+        try { $('export-local-draft').hidden = !localStorage.getItem(storageKey); } catch { /* Local storage may be disabled. */ }
+      }
     }
     if (workspace.enabled !== false) {
       studio = workspace;
@@ -682,10 +700,16 @@ try {
         $('draft-state').textContent = 'Brouillon partagé du musée';
         $('version-heading').textContent = 'Aperçu et publication';
       }
+      if (workspace.cloudflareSharedDrafts) {
+        $('publication-label').textContent = 'Brouillon partagé TESTv1';
+        $('draft-state').textContent = 'Brouillon partagé';
+        $('release-preparation').hidden = true;
+        $('version-tools').hidden = true;
+      }
       displayVersions(workspace.active);
     }
   }
-  if (!studio?.remote && !studio?.draft) {
+  if (!studio?.remote && !studio?.cloudflareSharedDrafts && !studio?.draft) {
     try {
       const saved = localStorage.getItem(storageKey);
       if (saved) draft = validateDraft(JSON.parse(saved), catalog);

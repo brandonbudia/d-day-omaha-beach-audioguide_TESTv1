@@ -34,5 +34,6 @@ const config = {
   name: 'dday-editorial-testv1', main: 'worker.mjs', compatibility_date: '2026-12-07', compatibility_flags: ['nodejs_compat'],
   workers_dev: true, preview_urls: false, observability: { enabled: false },
   ...(process.env.DDAY_EDITORIAL_VISITOR_HOME_URL && { vars: { VISITOR_HOME_URL: process.env.DDAY_EDITORIAL_VISITOR_HOME_URL } }),
+  ...(process.env.DDAY_EDITORIAL_D1_ID && { d1_databases: [{ binding: 'EDITORIAL_DRAFTS', database_name: 'dday-editorial-testv1-drafts', database_id: process.env.DDAY_EDITORIAL_D1_ID }] }),
 };
 await writeFile(join(output, 'wrangler.json'), JSON.stringify(config, null, 2) + '\n', { flag: 'wx' });

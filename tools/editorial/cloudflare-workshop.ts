@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { editorialCatalog } from './catalogue';
 import { editorialLanguageResponse } from './language-api';
+import { readSharedDraft, writeSharedDraft, type DraftDatabase } from './d1-draft';
 
 const workshopOrigin = 'https://dday-editorial-testv1.brandonbudia19.workers.dev';
 const visitorOrigin = 'https://dday-audioguide-testv1.brandonbudia19.workers.dev';
@@ -11,7 +12,7 @@ const media = new Set(editorialCatalog.stations.flatMap((station) => [
 ]));
 
 type Context = { access?: { getIdentity(): Promise<{ email?: unknown; user_uuid?: unknown } | null> } };
-type Env = { ASSETS: { fetch(request: Request): Promise<Response> }; VISITOR_HOME_URL?: string };
+type Env = { ASSETS: { fetch(request: Request): Promise<Response> }; VISITOR_HOME_URL?: string; EDITORIAL_DRAFTS?: DraftDatabase };
 
 export function visitorHomeUrl(value = visitorOrigin) {
   const url = new URL(value);
@@ -45,11 +46,13 @@ async function serve(request: Request, env: Env, context: Context) {
   catch { return reply(503, 'Vérification de la session indisponible.'); }
   if (typeof identity?.email !== 'string' || !identity.email.trim()) return reply(403, 'Accès TESTv1 refusé.');
 
-  if (url.pathname === '/api/languages/compare' && request.method === 'POST' && request.headers.get('Origin') !== url.origin) {
+  if ((request.method === 'POST' || request.method === 'PUT') && url.pathname.startsWith('/api/') && request.headers.get('Origin') !== url.origin) {
     return Response.json({ error: 'Origine refusée.' }, { status: 403 });
   }
+  const database = env.EDITORIAL_DRAFTS;
+  if (url.pathname === '/api/draft' && request.method === 'PUT' && database) return writeSharedDraft(database, request);
   if (url.pathname === '/api/languages' || url.pathname === '/api/languages/compare') {
-    const language = await editorialLanguageResponse(request, { catalog: editorialCatalog, draft: null });
+    const language = await editorialLanguageResponse(request, { catalog: editorialCatalog, draft: database ? (await readSharedDraft(database)).draft : null });
     if (language) return language;
   }
   if (request.method !== 'GET' && !head) return reply(405, 'Méthode refusée.', { Allow: 'GET, HEAD' });
@@ -58,7 +61,9 @@ async function serve(request: Request, env: Env, context: Context) {
   if (url.pathname === '/api/studio') {
     const subject = typeof identity.user_uuid === 'string' && identity.user_uuid ? identity.user_uuid : identity.email.trim().toLowerCase();
     const cloudflareDraftScope = createHash('sha256').update(subject).digest('hex');
-    return reply(200, JSON.stringify({ enabled: false, cloudflareDraftScope, visitorUrl: visitorHomeUrl(env.VISITOR_HOME_URL) }),
+    const shared = database && !head ? await readSharedDraft(database) : undefined;
+    return reply(200, JSON.stringify({ enabled: !!database, cloudflareDraftScope, visitorUrl: visitorHomeUrl(env.VISITOR_HOME_URL),
+      ...(shared && { ...shared, cloudflareSharedDrafts: true, versions: [], active: null, unreadable: [], canPreview: false, canActivate: false }) }),
       { 'Content-Type': 'application/json; charset=utf-8' });
   }
   const path = url.pathname === '/' ? '/index.html' : url.pathname;
@@ -82,6 +87,6 @@ async function serve(request: Request, env: Env, context: Context) {
 export default {
   async fetch(request: Request, env: Env, context: Context) {
     try { return protect(await serve(request, env, context)); }
-    catch { return protect(new Response(null, { status: 503 })); }
+    catch { return protect(Response.json({ error: 'Service éditorial temporairement indisponible.' }, { status: 503 })); }
   },
 };
