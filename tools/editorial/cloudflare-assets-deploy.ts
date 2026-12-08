@@ -6,16 +6,19 @@ import { editorialCatalog } from './catalogue';
 import { visitorHomeUrl } from './cloudflare-workshop';
 import { privateStorageOrigin } from './cloudflare-media';
 
-const [configPath, wrangler] = process.argv.slice(2);
+const [configPath, wrangler, candidatePath, expectedActive] = process.argv.slice(2);
 const account = process.env.CLOUDFLARE_ACCOUNT_ID;
-if (process.argv.length !== 4 || !isAbsolute(configPath) || !isAbsolute(wrangler) || account !== '99c7ae1f863e0451d885182a87552902') {
+const stage = process.argv.length === 6;
+const versionId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+if ((!stage && process.argv.length !== 4) || !isAbsolute(configPath) || !isAbsolute(wrangler) || account !== '99c7ae1f863e0451d885182a87552902' ||
+    (stage && (!isAbsolute(candidatePath) || !versionId.test(expectedActive)))) {
   throw new Error('Indiquez le fichier de configuration absolu, Wrangler et le compte Cloudflare TESTv1.');
 }
 const config = JSON.parse(await readFile(configPath, 'utf8'));
 const workshop = config.name === 'dday-editorial-testv1';
 const database = config.d1_databases?.[0];
-if ((!workshop && config.name !== 'dday-audioguide-testv1') || config.preview_urls !== false ||
-    config.workers_dev !== true || config.routes || (workshop ? config.assets || config.main !== 'worker.mjs' : config.assets.directory !== './visitor')) {
+if ((!workshop && config.name !== 'dday-audioguide-testv1') || (workshop && stage) || config.preview_urls !== false ||
+    config.workers_dev !== true || config.routes || (workshop ? config.assets || config.main !== 'worker.mjs' : config.assets?.directory !== './visitor')) {
   throw new Error('La configuration ne correspond pas au déploiement TESTv1 attendu.');
 }
 if (config.d1_databases && (!workshop || config.d1_databases.length !== 1 || database.binding !== 'EDITORIAL_DRAFTS' ||
@@ -28,6 +31,28 @@ const types = new Map(Object.entries({ '.html': 'text/html; charset=utf-8', '.cs
   '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' }));
 const publishedAudio = new Set(editorialCatalog.stations.flatMap((station) => station.audio
   .filter((audio) => audio.status !== 'unavailable').map(({ url }) => url.split('?')[0])));
+const contentHash = /^[a-f0-9]{64}$/;
+const candidateMedia = new Map<string, { bytes: number; sha256: string }>();
+let visitorDirectory = workshop ? '' : resolve(dirname(configPath), config.assets.directory);
+let candidateRevision = '';
+if (stage) {
+  const { outputDirectory, revision, result } = JSON.parse(await readFile(candidatePath, 'utf8'));
+  if (!contentHash.test(revision) || outputDirectory !== resolve(dirname(candidatePath), 'candidate-visitor') ||
+      result?.addedIds?.length !== 1 || result.addedIds[0] !== '23' || result.archivedIds?.length !== 0 ||
+      result.activeIds?.length !== editorialCatalog.stations.length + 1 || result.audio?.length !== 1 || result.covers?.length !== 1) {
+    throw new Error('Le paquet doit correspondre à la seule station de recette 23.');
+  }
+  const [audio] = result.audio;
+  const [cover] = result.covers;
+  if (![audio, cover].every(({ sha256, bytes }) => contentHash.test(sha256) && Number.isSafeInteger(bytes) && bytes > 0) ||
+      audio.id !== '23' || audio.language !== 'fr' || audio.url.split('?')[0] !== `/audio/fr/${audio.sha256}/stop-23.mp3` ||
+      !new RegExp(`^/images/editorial/${cover.sha256}\\.png$`).test(cover.url.split('?')[0])) {
+    throw new Error('Les médias de la station de recette ne correspondent pas au manifeste attendu.');
+  }
+  for (const media of [audio, cover]) candidateMedia.set(media.url.split('?')[0], media);
+  visitorDirectory = outputDirectory;
+  candidateRevision = revision;
+}
 async function visitorManifest(directory: string) {
   const manifest: Record<string, { hash: string; size: number }> = Object.create(null);
   const byHash = new Map<string, { file: string; type: string; size: number }>();
@@ -41,29 +66,34 @@ async function visitorManifest(directory: string) {
       /^\/(?:sw|workbox-[a-f0-9]+|registerSW|offline-shell-worker-[a-f0-9]+)\.js$/.test(url) ||
       (url.startsWith('/assets/') && !url.startsWith('/assets/aistudio/') && /^\.(?:js|css|png|webp|svg|woff2)$/.test(extension)) ||
       (/^\/(?:images|icons)\//.test(url) && /^\.(?:png|webp|svg)$/.test(extension)) ||
-      (url.startsWith('/fonts/') && extension === '.woff2') || /^\/[^/]+\.(?:png|webp|svg)$/.test(url) || publishedAudio.has(url);
+      (url.startsWith('/fonts/') && extension === '.woff2') || /^\/[^/]+\.(?:png|webp|svg)$/.test(url) || publishedAudio.has(url) || candidateMedia.has(url);
     if (!type || !visitorAsset) continue;
     const bytes = await readFile(file);
     if (bytes.length > 25 * 1024 * 1024) throw new Error('Un fichier dépasse la limite des Assets Workers.');
+    const expected = candidateMedia.get(url);
+    if (expected && (bytes.length !== expected.bytes || createHash('sha256').update(bytes).digest('hex') !== expected.sha256)) {
+      throw new Error('Le fichier de recette ne correspond pas à son empreinte.');
+    }
     const hash = createHash('sha256').update(bytes).update(extension).digest('hex').slice(0, 32);
     manifest[url] = { hash, size: bytes.length };
     byHash.set(hash, { file, type, size: bytes.length });
   }
-  const required = ['/index.html', '/sw.js', '/manifest.json', ...publishedAudio];
+  const required = ['/index.html', '/sw.js', '/manifest.json', ...publishedAudio, ...candidateMedia.keys()];
   if (required.some((url) => !manifest[url])) throw new Error('Le paquet ne contient pas tous les fichiers attendus.');
   if (!Object.keys(manifest).some((url) => url.startsWith('/offline-shell-worker-'))) throw new Error('Le paquet ne contient pas le worker hors connexion.');
   return { manifest, byHash };
 }
 
-const oauth = JSON.parse(execFileSync(process.execPath, [wrangler, 'auth', 'token', '--json'], { encoding: 'utf8',
+const oauth = stage ? null : JSON.parse(execFileSync(process.execPath, [wrangler, 'auth', 'token', '--json'], { encoding: 'utf8',
   stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, WRANGLER_SEND_METRICS: 'false',
     WRANGLER_WRITE_LOGS: 'false', CLOUDFLARE_AUTH_USE_KEYRING: 'true',
     CLOUDFLARE_AUTH_PROFILE: 'dday-testv1' } }));
-if (oauth.type !== 'oauth' || !oauth.token) throw new Error('Le profil OAuth TESTv1 est indisponible.');
+const accessToken = stage ? process.env.TESTV1_WORKER_EDITOR_TOKEN : oauth?.type === 'oauth' && oauth.token;
+if (!accessToken) throw new Error('L’authentification TESTv1 requise pour cette opération est indisponible.');
 
 const api = `https://api.cloudflare.com/client/v4/accounts/${account}/workers`;
 const script = `/scripts/${config.name}`;
-async function call<T>(path: string, method: string, label: string, body?: string | FormData, token = oauth.token) {
+async function call<T>(path: string, method: string, label: string, body?: string | FormData, token = accessToken) {
   const headers = new Headers({ Authorization: `Bearer ${token}` });
   if (typeof body === 'string') headers.set('Content-Type', 'application/json');
   const response = await fetch(api + path, { method, headers, body, redirect: 'error', signal: AbortSignal.timeout(180_000) });
@@ -73,12 +103,25 @@ async function call<T>(path: string, method: string, label: string, body?: strin
   }
   return { status: response.status, result: payload.result as T };
 }
-const listed = await call<{ id: string }[]>('/scripts', 'GET', 'Liste des Workers');
-if (listed.result.some(({ id }) => id === config.name) !== workshop) {
-  throw new Error('Le Worker privé doit exister et le nom du nouveau Worker public doit rester libre.');
+async function assertActiveVersion() {
+  const { result } = await call<{ deployments: { versions: { version_id: string; percentage: number }[] }[] }>(`${script}/deployments`, 'GET', 'Version publique');
+  const versions = result.deployments[0]?.versions;
+  if (versions?.length !== 1 || versions[0].version_id !== expectedActive || versions[0].percentage !== 100) {
+    throw new Error('La version publique a changé. Vérifiez le point de restauration avant de continuer.');
+  }
+}
+if (stage) {
+  await assertActiveVersion();
+  const { result } = await call<{ enabled: boolean; previews_enabled: boolean }>(`${script}/subdomain`, 'GET', 'État du domaine TESTv1');
+  if (!result.enabled || result.previews_enabled !== false) throw new Error('Les URL de versions doivent rester désactivées.');
+} else {
+  const listed = await call<{ id: string }[]>('/scripts', 'GET', 'Liste des Workers');
+  if (listed.result.some(({ id }) => id === config.name) !== workshop) {
+    throw new Error('Le Worker privé doit exister et le nom du nouveau Worker public doit rester libre.');
+  }
 }
 async function visitorUpload() {
-  const { manifest, byHash } = await visitorManifest(resolve(dirname(configPath), config.assets.directory));
+  const { manifest, byHash } = await visitorManifest(visitorDirectory);
   console.log(`${config.name} · ${Object.keys(manifest).length} fichiers autorisés`);
   const session = await call<{ jwt: string; buckets: string[][] }>(`${script}/assets-upload-session`, 'POST', 'Manifeste des fichiers', JSON.stringify({ manifest }));
   const pending = session.result.buckets.flat();
@@ -123,7 +166,7 @@ async function visitorUpload() {
 
 const metadata = {
   compatibility_date: config.compatibility_date,
-  annotations: { 'workers/message': 'TESTv1 · raccordement atelier et connexion' },
+  annotations: { 'workers/message': stage ? `TESTv1 · station 23 · brouillon ${candidateRevision.slice(0, 12)}` : 'TESTv1 · raccordement atelier et connexion' },
   ...(workshop
     ? { main_module: 'worker.mjs', compatibility_flags: ['nodejs_compat'],
       bindings: [
@@ -132,11 +175,21 @@ const metadata = {
         ...(database ? [{ name: 'EDITORIAL_DRAFTS', type: 'd1', id: database.database_id }] : []),
       ],
       keep_assets: false, keep_bindings: ['secret_text'], observability: { enabled: false } }
-    : { assets: { jwt: await visitorUpload(), config: { not_found_handling: 'single-page-application' } } }),
+    : { assets: { jwt: await visitorUpload(), config: { not_found_handling: 'single-page-application' } },
+      ...(stage && { main_module: 'visitor.mjs', bindings: [{ name: 'ASSETS', type: 'assets' }] }) }),
 };
 const upload = new FormData();
 upload.set('metadata', JSON.stringify(metadata));
 if (workshop) upload.set('worker.mjs', new Blob([await readFile(join(dirname(configPath), 'worker.mjs'))], { type: 'application/javascript+module' }), 'worker.mjs');
+if (stage) {
+  upload.set('visitor.mjs', new Blob(['export default { fetch(request, env) { return env.ASSETS.fetch(request); } };'],
+    { type: 'application/javascript+module' }), 'visitor.mjs');
+  const { result } = await call<{ id: string }>(`${script}/versions`, 'POST', 'Création de la version de recette', upload);
+  if (!versionId.test(result.id) || result.id === expectedActive) throw new Error('Identifiant de version de recette inattendu.');
+  await assertActiveVersion();
+  console.log(JSON.stringify({ staged: result.id, baseline: expectedActive, draftRevision: candidateRevision }));
+  process.exit(0);
+}
 const deployed = await call<{ id: string; deployment_id: string }>(script, 'PUT', 'Publication du Worker', upload);
 console.log(`Publication HTTP ${deployed.status} · ${deployed.result.id} · ${deployed.result.deployment_id ?? ''}`);
 const domain = await call<{ enabled: boolean; previews_enabled: boolean }>(`${script}/subdomain`, 'POST', 'URL HTTPS du Worker',
