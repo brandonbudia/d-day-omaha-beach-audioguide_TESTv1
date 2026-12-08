@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import { buildAudience, buildBranch, buildRepository, buildRepositoryId, buildWorkflow, createCloudflareBuildJobs, createGitHubBuildDispatch } from '../tools/editorial/cloudflare-build-jobs';
+import { createGitHubBuildIdentity } from '../tools/editorial/github-build-identity';
+
+const code = 'a'.repeat(40);
+const revision = 'b'.repeat(64);
+const version = '00000000-0000-0000-0000-000000000001';
+
+test('editorial build preserves its draft snapshot, is claimed by one run and cannot be finished by an obsolete attempt', async (context) => {
+  const sqlite = new DatabaseSync(':memory:');
+  context.after(() => sqlite.close());
+  for (const migration of ['0001_draft.sql', '0004_builds.sql']) sqlite.exec(readFileSync(new URL('../tools/editorial/d1/' + migration, import.meta.url), 'utf8'));
+  sqlite.prepare('INSERT INTO editorial_draft(slot,revision,draft) VALUES(1,?,?)').run(revision, '{"title":"Original"}');
+  const database = { prepare(query: string) {
+    const statement = sqlite.prepare(query);
+    return {
+      bind(...parameters: (number | string)[]) { return { bind: this.bind, first: async <Row>() => (statement.get(...parameters) ?? null) as Row | null }; },
+      first: async <Row>() => (statement.get() ?? null) as Row | null,
+    };
+  } };
+  let time = 1_000_000;
+  const builds = createCloudflareBuildJobs(database, () => time);
+  assert.equal(await builds.enqueue('c'.repeat(64), code), null);
+  const first = await builds.enqueue(revision, code);
+  assert(first?.created);
+  const { id } = first.job;
+  assert.equal((await builds.enqueue(revision, code))?.job.id, id);
+  assert.equal(await builds.claim(id, code, 11, 1), null);
+  assert.equal((await builds.dispatching(id))?.status, 'dispatching');
+  sqlite.prepare('UPDATE editorial_draft SET revision=?, draft=? WHERE slot=1').run('c'.repeat(64), '{"title":"Modified"}');
+  assert.equal(await builds.claim(id, 'f'.repeat(40), 11, 1), null);
+  assert.equal((await builds.claim(id, code, 11, 1))?.draft, '{"title":"Original"}');
+  assert.equal(await builds.claim(id, code, 12, 1), null);
+  assert.equal((await builds.dispatched(id, 11))?.status, 'running');
+  assert.equal((await builds.claim(id, code, 11, 2))?.run_attempt, 2);
+  assert.equal(await builds.input(id, code, 11, 1), null);
+  assert.equal(await builds.finish(id, code, 11, 1, version), null);
+  assert.equal((await builds.finish(id, code, 11, 2, version))?.status, 'ready');
+  const stalled = await builds.enqueue('c'.repeat(64), code);
+  assert(stalled?.created);
+  time += 91_000;
+  assert.equal((await builds.failExpired())?.id, stalled.job.id);
+  assert.equal((await builds.latest())?.status, 'failed');
+});
+
+test('the GitHub dispatch carries only a build identifier and uses the TESTv1 branch', async () => {
+  let dispatches = 0;
+  const dispatcher = createGitHubBuildDispatch('fixture', async (url, init) => {
+    assert.equal(new URL(String(url)).origin, 'https://api.github.com');
+    assert.equal(init?.redirect, 'manual');
+    if (init?.method === 'GET') return Response.json({ id: Number(buildRepositoryId), private: false, archived: false });
+    assert(new URL(String(url)).pathname.endsWith(`/repos/${buildRepository}/actions/workflows/${buildWorkflow}/dispatches`));
+    assert.deepEqual(JSON.parse(String(init?.body)), { ref: buildBranch, inputs: { build_id: version } });
+    dispatches++;
+    return Response.json({ workflow_run_id: 44 });
+  });
+  assert(await dispatcher.verifyRepository());
+  assert.equal(await dispatcher.start({ id: version } as Parameters<typeof dispatcher.start>[0]), 44);
+  assert.equal(dispatches, 1);
+});
+
+test('a signed GitHub token is accepted only for the published TESTv1 workflow and expected audience', async () => {
+  const keys = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048,
+    publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
+  const jwk = { ...await crypto.subtle.exportKey('jwk', keys.publicKey), alg: 'RS256', kid: 'sample-key' };
+  const now = 1_790_000_000;
+  const claims = { iss: 'https://token.actions.githubusercontent.com', aud: buildAudience, repository: buildRepository,
+    repository_id: buildRepositoryId, repository_visibility: 'public', event_name: 'workflow_dispatch', runner_environment: 'github-hosted',
+    ref: `refs/heads/${buildBranch}`, workflow_ref: `${buildRepository}/.github/workflows/${buildWorkflow}@refs/heads/${buildBranch}`,
+    workflow_sha: code, sha: code, run_id: '44', run_attempt: '2', iat: now - 1, nbf: now - 1, exp: now + 240 };
+  const verify = createGitHubBuildIdentity(async (url) => {
+    assert.equal(String(url), claims.iss + '/.well-known/jwks');
+    return Response.json({ keys: [jwk] });
+  }, () => now * 1000);
+  const base64 = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const signed = async (change: object = {}, invalidSignature = false) => {
+    const input = `${base64({ alg: 'RS256', kid: jwk.kid })}.${base64({ ...claims, ...change })}`;
+    const signature = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', keys.privateKey, Buffer.from(input));
+    const encoded = invalidSignature ? 'AAA' : Buffer.from(signature).toString('base64url');
+    return new Request(buildAudience, { headers: { Authorization: `Bearer ${input}.${encoded}` } });
+  };
+  assert.deepEqual(await verify(await signed()), { runId: 44, attempt: 2, commit: code });
+  for (const wrong of [{ aud: 'https://unrelated.example.test' }, { repository_id: '45' }, { ref: 'refs/heads/main' },
+    { event_name: 'pull_request' }, { workflow_sha: 'f'.repeat(40) }, { exp: now - 1 }]) assert.equal(await verify(await signed(wrong)), null);
+  assert.equal(await verify(await signed({}, true)), null);
+});
