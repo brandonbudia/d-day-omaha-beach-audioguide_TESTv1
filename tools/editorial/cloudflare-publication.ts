@@ -105,11 +105,15 @@ export function createCloudflarePublication(database: DraftDatabase, plan: Plan,
         if (publish && !await database.prepare('SELECT revision FROM editorial_draft WHERE slot = 1 AND revision = ?').bind(plan.revision).first()) {
           return conflict('Le brouillon a changé depuis la préparation.');
         }
-        const changed = await call<Deployment>('/deployments', { strategy: 'percentage', versions: [{ version_id: id, percentage: 100 }] });
-        if (selectedVersion(changed) !== id) throw new Error('Cloudflare n’a pas confirmé la version demandée.');
+        // Confirm live traffic assignment even if creation times out after being applied.
+        await call<unknown>('/deployments', { strategy: 'percentage', versions: [{ version_id: id, percentage: 100 }] }).catch(() => undefined);
+        const confirmed = await getDeployment();
+        if (confirmed.active !== id || confirmed.generation === active.generation) {
+          return Response.json({ error: 'Le nouveau déploiement n’est pas encore confirmé. Rechargez l’atelier avant de réessayer.' }, { status: 503 });
+        }
         return Response.json({ active: id });
       } finally {
-        await database.prepare('DELETE FROM editorial_publication_lock WHERE slot = 1 AND owner = ? RETURNING owner').bind(owner).first();
+        await database.prepare('DELETE FROM editorial_publication_lock WHERE slot = 1 AND owner = ? RETURNING owner').bind(owner).first().catch(() => undefined);
       }
     },
   };

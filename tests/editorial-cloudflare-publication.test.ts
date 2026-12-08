@@ -39,7 +39,7 @@ test('a Cloudflare publication requires the approved draft and current deploymen
       version = request.versions[0].version_id;
       changes.push(version);
       deployment++;
-      return success(publicDeployment());
+      return success({ deployment_id: generation(deployment) });
     }
     if (path.endsWith('/deployments')) return success({ deployments: [publicDeployment()] });
     if (path.endsWith('/versions')) return success({ items: [baseline, candidate].map((id) => ({ id, metadata: { created_on: '2026-12-08T00:00:00Z' } })) });
