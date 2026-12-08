@@ -94,7 +94,9 @@ async function serve(request: Request, env: Env, context: Context) {
     const publicMedia = new URL(visitorOrigin);
     publicMedia.pathname = url.pathname;
     publicMedia.search = url.search;
-    return fetch(publicMedia, { method: request.method, headers, redirect: 'error' });
+    const response = await fetch(publicMedia, { method: request.method, headers, redirect: 'manual' });
+    if (response.status >= 300 && response.status < 400) return reply(502, 'Redirection inattendue du média public.');
+    return response;
   }
   return reply(404, 'Page introuvable.');
 }

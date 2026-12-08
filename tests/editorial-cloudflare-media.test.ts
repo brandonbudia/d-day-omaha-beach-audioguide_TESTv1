@@ -30,21 +30,25 @@ test('private uploads need a trusted session and origin, and retries verify and 
   context.mock.method(globalThis, 'fetch', async (input: string, init: RequestInit) => {
     const url = new URL(input);
     assert.equal(url.origin, storage);
-    assert.equal(new Headers(init.headers).get('apikey'), 'fixture-key');
+    assert.equal(new Headers(init.headers).get('apikey'), 'sb_secret_fixture');
+    assert.equal(new Headers(init.headers).has('Authorization'), false);
     assert.equal(new Headers(init.headers).has('Cookie'), false);
+    assert.equal(init.redirect, 'manual');
     if (init.method === 'POST') {
       assert.equal(url.pathname, object);
       assert.equal(new Headers(init.headers).get('x-upsert'), 'false');
       assert.deepEqual(init.body, bytes);
       write++;
-      return new Response(null, { status: write === 1 ? 503 : 409 });
+      if (write === 1) throw new TypeError('internal upstream details');
+      if (write === 3) return new Response(null, { status: 307, headers: { Location: 'https://other.example.test/' } });
+      return new Response(null, { status: write === 2 ? 401 : 409 });
     }
     assert.equal(url.pathname, object.replace('/object/', '/object/authenticated/'));
     const range = new Headers(init.headers).get('Range');
     return new Response(range ? bytes.slice(0, 4) : bytes, range ? { status: 206, headers: { 'Content-Range': `bytes 0-3/${bytes.length}` } } : {});
   });
   const env = { ASSETS: { fetch: async () => assert.fail('API calls must not fetch assets') }, EDITORIAL_DRAFTS: database,
-    MEDIA_STORAGE_URL: storage, MEDIA_STORAGE_KEY: 'fixture-key' };
+    MEDIA_STORAGE_URL: storage, MEDIA_STORAGE_KEY: ' sb_secret_fixture\n' };
   const upload = (context: Parameters<typeof workshop.fetch>[2] = session, source = origin) => workshop.fetch(new Request(origin + '/api/media?kind=image', {
     method: 'POST', headers: { 'Content-Type': 'application/octet-stream', Origin: source, 'X-Editorial-File': 'fixture.png' }, body: bytes,
   }), env, context);
@@ -55,13 +59,21 @@ test('private uploads need a trusted session and origin, and retries verify and 
   assert.equal((await upload(session, 'https://other.example.test')).status, 403);
   assert.equal((await get({})).status, 403);
   assert.equal(write, 0);
-  assert.equal((await upload()).status, 503);
+  const disconnected = await upload();
+  assert.equal(disconnected.status, 503);
+  assert.deepEqual(await disconnected.json(), { error: 'La connexion au stockage privé a échoué.' });
+  const rejectedKey = await upload();
+  assert.equal(rejectedKey.status, 503);
+  assert.deepEqual(await rejectedKey.json(), { error: 'La clé du stockage privé a été refusée.' });
+  const unexpectedRedirect = await upload();
+  assert.equal(unexpectedRedirect.status, 503);
+  assert.deepEqual(await unexpectedRedirect.json(), { error: 'Le stockage privé a renvoyé une redirection inattendue.' });
   assert.equal((await get()).status, 404);
   const recovered = await upload();
   assert.equal(recovered.status, 200);
   assert.equal((await recovered.json()).sha256, hash);
   assert.equal((await upload()).status, 200);
-  assert.equal(write, 2);
+  assert.equal(write, 4);
   assert.equal(sqlite.prepare('SELECT count(*) AS count FROM editorial_media').get()?.count, 1);
   const partial = await get();
   assert.equal(partial.status, 206);
@@ -78,5 +90,5 @@ test('private uploads need a trusted session and origin, and retries verify and 
     body: Uint8Array.from(PNG.sync.write(another)),
   }), env, session);
   assert.equal(rejected.status, 429);
-  assert.equal(write, 2);
+  assert.equal(write, 4);
 });

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { editorialCatalog } from '../tools/editorial/catalogue';
 import workshop from '../tools/editorial/cloudflare-workshop';
 
 const origin = 'https://dday-editorial-testv1.brandonbudia19.workers.dev';
@@ -50,4 +51,17 @@ test('workshop rejects cross-origin comparison and shared draft writes in this d
   assert.equal((await workshop.fetch(compare, env, signedIn)).status, 403);
   const draft = new Request(`${origin}/api/draft`, { method: 'PUT', headers: { Origin: origin } });
   assert.equal((await workshop.fetch(draft, env, signedIn)).status, 405);
+});
+
+test('workshop does not follow or relay a redirect for a catalogue media request', async (context) => {
+  const mediaPath = editorialCatalog.stations[0].imageUrl;
+  context.mock.method(globalThis, 'fetch', async (url: URL, init: RequestInit) => {
+    assert.equal(url.href, new URL(mediaPath, 'https://dday-audioguide-testv1.brandonbudia19.workers.dev').href);
+    assert.equal(init.redirect, 'manual');
+    return new Response(null, { status: 307, headers: { Location: 'https://other.example.test/' } });
+  });
+  const env = { ASSETS: { fetch: async () => assert.fail('a catalogue media request does not read workshop assets') } };
+  const response = await workshop.fetch(new Request(origin + mediaPath), env, signedIn);
+  assert.equal(response.status, 502);
+  assert.equal(response.headers.get('Location'), null);
 });

@@ -51,11 +51,25 @@ export function createCloudflareMedia(database: DraftDatabase, url: string, key:
   const storage = '/storage/v1/object/';
   const lookup = (hash: string) => database.prepare('SELECT sha256, mime, bytes, ready FROM editorial_media WHERE sha256 = ?')
     .bind(hash).first<StoredMedia>();
-  function upstream(path: string, init: RequestInit) {
+  async function upstream(path: string, init: RequestInit) {
+    const storageKey = key.trim();
     const headers = new Headers(init.headers);
-    headers.set('apikey', key);
-    if (!key.startsWith('sb_secret_')) headers.set('Authorization', 'Bearer ' + key);
-    return transport(origin + storage + path, { ...init, headers, redirect: 'error', signal: AbortSignal.timeout(45_000) });
+    if (!storageKey || /\s/.test(storageKey)) throw new MediaRequestError(503, 'La clé du stockage privé est mal configurée.');
+    try {
+      headers.set('apikey', storageKey);
+      if (!storageKey.startsWith('sb_secret_')) headers.set('Authorization', 'Bearer ' + storageKey);
+    } catch {
+      throw new MediaRequestError(503, 'La clé du stockage privé est mal configurée.');
+    }
+    let response: Response;
+    try {
+      response = await transport(origin + storage + path, { ...init, headers, redirect: 'manual', signal: AbortSignal.timeout(45_000) });
+    } catch {
+      throw new MediaRequestError(503, 'La connexion au stockage privé a échoué.');
+    }
+    if (response.status >= 300 && response.status < 400) throw new MediaRequestError(503, 'Le stockage privé a renvoyé une redirection inattendue.');
+    if (response.status === 401 || response.status === 403) throw new MediaRequestError(503, 'La clé du stockage privé a été refusée.');
+    return response;
   }
   function objectPath(mime: string, sha256: string) {
     return `${bucket}/testv1/media/${sha256}.${formats.get(mime)}`;
