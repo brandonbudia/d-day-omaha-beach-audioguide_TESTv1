@@ -2,6 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 import { editorialCatalog } from './catalogue';
 import { visitorHomeUrl } from './cloudflare-workshop';
 import { privateStorageOrigin } from './cloudflare-media';
@@ -10,9 +12,10 @@ import { cloudflarePublicationPlan } from './cloudflare-publication';
 const [configPath, wrangler, candidatePath, expectedActive] = process.argv.slice(2);
 const account = process.env.CLOUDFLARE_ACCOUNT_ID;
 const stage = process.argv.length === 6;
+const stageBaseline = stage && candidatePath === '--range-baseline';
 const versionId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 if ((!stage && process.argv.length !== 4) || !isAbsolute(configPath) || !isAbsolute(wrangler) || account !== '99c7ae1f863e0451d885182a87552902' ||
-    (stage && (!isAbsolute(candidatePath) || !versionId.test(expectedActive)))) {
+    (stage && ((!stageBaseline && !isAbsolute(candidatePath)) || !versionId.test(expectedActive)))) {
   throw new Error('Indiquez le fichier de configuration absolu, Wrangler et le compte Cloudflare TESTv1.');
 }
 const config = JSON.parse(await readFile(configPath, 'utf8'));
@@ -36,7 +39,7 @@ const contentHash = /^[a-f0-9]{64}$/;
 const candidateMedia = new Map<string, { bytes: number; sha256: string }>();
 let visitorDirectory = workshop ? '' : resolve(dirname(configPath), config.assets.directory);
 let candidateRevision = '';
-if (stage) {
+if (stage && !stageBaseline) {
   const { outputDirectory, revision, result } = JSON.parse(await readFile(candidatePath, 'utf8'));
   if (!contentHash.test(revision) || outputDirectory !== resolve(dirname(candidatePath), 'candidate-visitor') ||
       result?.addedIds?.length !== 1 || result.addedIds[0] !== '23' || result.archivedIds?.length !== 0 ||
@@ -167,7 +170,8 @@ async function visitorUpload() {
 
 const metadata = {
   compatibility_date: config.compatibility_date,
-  annotations: { 'workers/message': stage ? `TESTv1 · station 23 · brouillon ${candidateRevision.slice(0, 12)}` : 'TESTv1 · raccordement atelier et connexion' },
+  annotations: { 'workers/message': stageBaseline ? 'TESTv1 · plages HTTP sur les pistes existantes'
+    : stage ? `TESTv1 · station 23 · brouillon ${candidateRevision.slice(0, 12)}` : 'TESTv1 · raccordement atelier et connexion' },
   ...(workshop
     ? { main_module: 'worker.mjs', compatibility_flags: ['nodejs_compat'],
       bindings: [
@@ -180,15 +184,18 @@ const metadata = {
         ...(database ? [{ name: 'EDITORIAL_DRAFTS', type: 'd1', id: database.database_id }] : []),
       ],
       keep_assets: false, keep_bindings: ['secret_text'], observability: { enabled: false } }
-    : { assets: { jwt: await visitorUpload(), config: { not_found_handling: 'single-page-application' } },
-      ...(stage && { main_module: 'visitor.mjs', bindings: [{ name: 'ASSETS', type: 'assets' }] }) }),
+    : { assets: { jwt: await visitorUpload(), config: { not_found_handling: 'single-page-application', run_worker_first: ['/audio/*'] } },
+      main_module: 'visitor.mjs', bindings: [{ name: 'ASSETS', type: 'assets' }] }),
 };
 const upload = new FormData();
 upload.set('metadata', JSON.stringify(metadata));
 if (workshop) upload.set('worker.mjs', new Blob([await readFile(join(dirname(configPath), 'worker.mjs'))], { type: 'application/javascript+module' }), 'worker.mjs');
+else {
+  const module = await build({ entryPoints: [fileURLToPath(new URL('./cloudflare-visitor.ts', import.meta.url))],
+    bundle: true, minify: true, format: 'esm', target: 'es2022', write: false });
+  upload.set('visitor.mjs', new Blob([module.outputFiles[0].text], { type: 'application/javascript+module' }), 'visitor.mjs');
+}
 if (stage) {
-  upload.set('visitor.mjs', new Blob(['export default { fetch(request, env) { return env.ASSETS.fetch(request); } };'],
-    { type: 'application/javascript+module' }), 'visitor.mjs');
   const { result } = await call<{ id: string }>(`${script}/versions`, 'POST', 'Création de la version de recette', upload);
   if (!versionId.test(result.id) || result.id === expectedActive) throw new Error('Identifiant de version de recette inattendu.');
   await assertActiveVersion();
