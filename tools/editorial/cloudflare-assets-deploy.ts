@@ -5,6 +5,7 @@ import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node
 import { editorialCatalog } from './catalogue';
 import { visitorHomeUrl } from './cloudflare-workshop';
 import { privateStorageOrigin } from './cloudflare-media';
+import { cloudflarePublicationPlan } from './cloudflare-publication';
 
 const [configPath, wrangler, candidatePath, expectedActive] = process.argv.slice(2);
 const account = process.env.CLOUDFLARE_ACCOUNT_ID;
@@ -172,6 +173,10 @@ const metadata = {
       bindings: [
         ...(config.vars?.VISITOR_HOME_URL === undefined ? [] : [{ name: 'VISITOR_HOME_URL', type: 'plain_text', text: visitorHomeUrl(config.vars.VISITOR_HOME_URL) }]),
         ...(config.vars?.MEDIA_STORAGE_URL === undefined ? [] : [{ name: 'MEDIA_STORAGE_URL', type: 'plain_text', text: privateStorageOrigin(config.vars.MEDIA_STORAGE_URL) }]),
+        ...(config.vars?.TESTV1_PUBLICATION_PLAN === undefined ? [] : [{ name: 'TESTV1_PUBLICATION_PLAN', type: 'plain_text',
+          text: JSON.stringify(cloudflarePublicationPlan(config.vars.TESTV1_PUBLICATION_PLAN)) }]),
+        ...(config.vars?.TESTV1_PUBLICATION_PLAN && process.env.TESTV1_WORKER_EDITOR_TOKEN ? [{ name: 'TESTV1_PUBLICATION_TOKEN', type: 'secret_text',
+          text: process.env.TESTV1_WORKER_EDITOR_TOKEN }] : []),
         ...(database ? [{ name: 'EDITORIAL_DRAFTS', type: 'd1', id: database.database_id }] : []),
       ],
       keep_assets: false, keep_bindings: ['secret_text'], observability: { enabled: false } }

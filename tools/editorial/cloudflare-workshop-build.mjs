@@ -36,6 +36,7 @@ const config = {
   vars: {
     ...(process.env.DDAY_EDITORIAL_VISITOR_HOME_URL && { VISITOR_HOME_URL: process.env.DDAY_EDITORIAL_VISITOR_HOME_URL }),
     ...(process.env.DDAY_EDITORIAL_MEDIA_STORAGE_URL && { MEDIA_STORAGE_URL: process.env.DDAY_EDITORIAL_MEDIA_STORAGE_URL }),
+    ...(process.env.DDAY_TESTV1_PUBLICATION_PLAN && { TESTV1_PUBLICATION_PLAN: process.env.DDAY_TESTV1_PUBLICATION_PLAN }),
   },
   ...(process.env.DDAY_EDITORIAL_D1_ID && { d1_databases: [{ binding: 'EDITORIAL_DRAFTS', database_name: 'dday-editorial-testv1-drafts', database_id: process.env.DDAY_EDITORIAL_D1_ID }] }),
 };

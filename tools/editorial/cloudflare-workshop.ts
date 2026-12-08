@@ -3,6 +3,7 @@ import { editorialCatalog } from './catalogue';
 import { editorialLanguageResponse } from './language-api';
 import { readSharedDraft, writeSharedDraft, type DraftDatabase } from './d1-draft';
 import { createCloudflareMedia } from './cloudflare-media';
+import { cloudflarePublicationPlan, createCloudflarePublication } from './cloudflare-publication';
 
 const workshopOrigin = 'https://dday-editorial-testv1.brandonbudia19.workers.dev';
 const visitorOrigin = 'https://dday-audioguide-testv1.brandonbudia19.workers.dev';
@@ -19,6 +20,8 @@ type Env = {
   EDITORIAL_DRAFTS?: DraftDatabase;
   MEDIA_STORAGE_URL?: string;
   MEDIA_STORAGE_KEY?: string;
+  TESTV1_PUBLICATION_PLAN?: string;
+  TESTV1_PUBLICATION_TOKEN?: string;
 };
 
 export function visitorHomeUrl(value = visitorOrigin) {
@@ -59,7 +62,11 @@ async function serve(request: Request, env: Env, context: Context) {
   const database = env.EDITORIAL_DRAFTS;
   const mediaStore = database && env.MEDIA_STORAGE_URL && env.MEDIA_STORAGE_KEY
     ? createCloudflareMedia(database, env.MEDIA_STORAGE_URL, env.MEDIA_STORAGE_KEY) : undefined;
+  const publicationRoute = url.pathname === '/api/studio' || url.pathname === '/api/activate';
+  const publication = publicationRoute && database && env.TESTV1_PUBLICATION_PLAN && env.TESTV1_PUBLICATION_TOKEN
+    ? createCloudflarePublication(database, cloudflarePublicationPlan(env.TESTV1_PUBLICATION_PLAN), env.TESTV1_PUBLICATION_TOKEN) : undefined;
   if (url.pathname === '/api/draft' && request.method === 'PUT' && database) return writeSharedDraft(database, request);
+  if (publication && url.pathname === '/api/activate' && request.method === 'POST') return publication.activate(request);
   if (mediaStore && url.pathname === '/api/media' && request.method === 'POST') return mediaStore.upload(request, url.searchParams.get('kind'));
   const mediaHash = /^\/api\/media\/([a-f0-9]{64})$/.exec(url.pathname)?.[1];
   if (mediaStore && mediaHash && (request.method === 'GET' || head)) {
@@ -77,8 +84,10 @@ async function serve(request: Request, env: Env, context: Context) {
     const subject = typeof identity.user_uuid === 'string' && identity.user_uuid ? identity.user_uuid : identity.email.trim().toLowerCase();
     const cloudflareDraftScope = createHash('sha256').update(subject).digest('hex');
     const shared = database && !head ? await readSharedDraft(database) : undefined;
+    const deployment = shared && publication ? await publication.state(shared.revision).catch(() => undefined) : undefined;
     return reply(200, JSON.stringify({ enabled: !!database, cloudflareDraftScope, visitorUrl: visitorHomeUrl(env.VISITOR_HOME_URL),
-      ...(shared && { ...shared, cloudflareSharedDrafts: true, cloudflareMedia: !!mediaStore, versions: [], active: null, unreadable: [], canPreview: false, canActivate: false }) }),
+      ...(shared && { ...shared, cloudflareSharedDrafts: true, cloudflareMedia: !!mediaStore, versions: [], active: null, unreadable: [], canPreview: false,
+        canActivate: false, ...deployment }) }),
       { 'Content-Type': 'application/json; charset=utf-8' });
   }
   const path = url.pathname === '/' ? '/index.html' : url.pathname;

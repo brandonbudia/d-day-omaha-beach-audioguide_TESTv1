@@ -488,7 +488,9 @@ function renderPublication() {
   const active = studio.publication?.active?.releaseId ?? studio.active;
   $('activate-release').disabled = $('version-list').disabled || !studio.canActivate || pendingPublication || selectedVersion === active;
   $('cancel-publication').disabled = busy;
-  $('activate-release').textContent = studio.remote
+  $('activate-release').textContent = studio.cloudflarePublication
+    ? selectedVersion === studio.cloudflarePublication.baseline ? 'Restaurer cette version' : 'Publier cette version'
+    : studio.remote
     ? publishedBefore(selectedVersion) ? 'Restaurer cette version' : 'Publier cette version'
     : studio.active ? 'Remplacer la version locale' : 'Activer sur ce poste';
 }
@@ -503,7 +505,8 @@ function displayVersions(preferred) {
     `${new Date(createdAt).toLocaleString('fr')}${id === activeId ? ' · active' : ''} · ${id.slice(0, 8)}`, id)));
   if (preferred && versions.has(preferred)) $('version-list').value = preferred;
   const active = studio.versions.find(({ id }) => id === studio.active);
-  const activeLabel = studio.remote ? (studio.publication ? activeId ? `Version publique vérifiée · ${activeId.slice(0, 8)}.` : 'Aucune version publique enregistrée.'
+  const activeLabel = studio.cloudflarePublication ? `Version publique TESTv1 · ${activeId.slice(0, 8)}.`
+    : studio.remote ? (studio.publication ? activeId ? `Version publique vérifiée · ${activeId.slice(0, 8)}.` : 'Aucune version publique enregistrée.'
     : studio.canPreview ? 'Aperçu privé disponible. Publication distante à configurer.' : 'Origine d’aperçu privé et publication distante à configurer.') :
     active ? `Version locale active du ${new Date(active.createdAt).toLocaleString('fr')}.` :
     studio.active ? 'La version active est illisible. Sélectionnez une version précédente.' : 'Aucune version activée sur ce poste.';
@@ -517,6 +520,7 @@ async function refreshVersions(preferred) {
   studio.versions = remote.versions;
   studio.unreadable = remote.unreadable;
   studio.publication = remote.publication;
+  studio.cloudflarePublication = remote.cloudflarePublication;
   studio.canActivate = remote.canActivate;
   displayVersions(preferred);
 }
@@ -648,10 +652,17 @@ $('preview-release').addEventListener('click', () => publicationAction(async () 
 }));
 $('activate-release').addEventListener('click', () => {
   const selected = $('version-list').selectedOptions[0];
-  const action = studio.remote ? publishedBefore(selected?.value) ? 'Restaurer en ligne' : 'Publier en ligne' : 'Activer sur ce poste';
+  const action = studio.cloudflarePublication ? selected?.value === studio.cloudflarePublication.baseline ? 'Restaurer TESTv1 en ligne' : 'Publier TESTv1 en ligne'
+    : studio.remote ? publishedBefore(selected?.value) ? 'Restaurer en ligne' : 'Publier en ligne' : 'Activer sur ce poste';
   if (!selected || !window.confirm(`${action} la version « ${selected.textContent} » après vérification de ses fichiers ?`)) return;
   publicationAction(async () => {
     const id = selected.value;
+    if (studio.cloudflarePublication) {
+      await api('activate', 'POST', { id, active: studio.active, generation: studio.cloudflarePublication.generation });
+      await refreshVersions(id);
+      publishStatus('Version publique TESTv1 confirmée par Cloudflare.');
+      return;
+    }
     if (studio.remote) {
       const { generation, active } = studio.publication;
       await api('activate', 'POST', { id, active: active?.releaseId ?? null, generation, kind: publishedBefore(id) ? 'restore' : 'publish', key: crypto.randomUUID() });
@@ -707,10 +718,10 @@ try {
         $('version-heading').textContent = 'Aperçu et publication';
       }
       if (workspace.cloudflareSharedDrafts) {
-        $('publication-label').textContent = 'Brouillon partagé TESTv1';
+        $('publication-label').textContent = workspace.cloudflarePublication ? 'Brouillon et versions TESTv1' : 'Brouillon partagé TESTv1';
         $('draft-state').textContent = 'Brouillon partagé';
         $('release-preparation').hidden = true;
-        $('version-tools').hidden = true;
+        $('version-tools').hidden = !workspace.cloudflarePublication;
       }
       displayVersions(workspace.active);
     }
