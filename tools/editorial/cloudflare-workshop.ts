@@ -86,7 +86,11 @@ async function serve(request: Request, env: Env, context: Context) {
     }
     return Response.json({ id: queued.job.id }, { status: 202 });
   }
-  const candidate = buildJobs && await buildJobs.latestReady();
+  const isStudio = url.pathname === '/api/studio';
+  if (isStudio && buildJobs) await buildJobs.failExpired();
+  const build = isStudio && buildJobs ? await buildJobs.latest() : null;
+  const candidate = build?.status === 'ready' && build.public_version && build.baseline_version
+    ? build : buildJobs && await buildJobs.latestReady();
   if (buildJobs && url.pathname === '/api/preview' && request.method === 'POST') {
     const body = await readPublicationCommand(request).catch(() => null);
     if (!candidate?.public_version || body?.id !== candidate.public_version) return Response.json({ error: 'Aperçu introuvable.' }, { status: 404 });
@@ -118,8 +122,6 @@ async function serve(request: Request, env: Env, context: Context) {
     const cloudflareDraftScope = createHash('sha256').update(subject).digest('hex');
     const shared = database && !head ? await readSharedDraft(database) : undefined;
     const deployment = shared && publication ? await publication.state(shared.revision).catch(() => undefined) : undefined;
-    if (buildJobs) await buildJobs.failExpired();
-    const build = buildJobs && await buildJobs.latest();
     return reply(200, JSON.stringify({ enabled: !!database, cloudflareDraftScope, visitorUrl: visitorHomeUrl(env.VISITOR_HOME_URL),
       ...(shared && { ...shared, cloudflareSharedDrafts: true, cloudflareMedia: !!mediaStore, versions: [], active: null, unreadable: [],
         canBuild: !!buildJobs, build: build ?? null, previewVersion: candidate?.public_version ?? null, canPreview: !!candidate,

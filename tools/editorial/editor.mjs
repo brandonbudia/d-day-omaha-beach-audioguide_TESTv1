@@ -531,6 +531,8 @@ function displayVersions(preferred) {
 
 async function refreshVersions(preferred) {
   const remote = await api('studio');
+  const newCandidate = remote.previewVersion && remote.previewVersion !== studio.previewVersion &&
+    remote.versions?.some(({ id }) => id === remote.previewVersion) ? remote.previewVersion : null;
   studio.active = remote.active;
   studio.versions = remote.versions;
   studio.unreadable = remote.unreadable;
@@ -541,7 +543,7 @@ async function refreshVersions(preferred) {
   studio.canPreview = remote.canPreview;
   studio.previewVersion = remote.previewVersion;
   if (studio.canBuild) $('version-tools').hidden = !remote.cloudflarePublication;
-  displayVersions(preferred);
+  displayVersions(newCandidate ?? preferred);
 }
 
 async function publicationAction(work) {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { editorialCatalog } from '../tools/editorial/catalogue';
 import workshop from '../tools/editorial/cloudflare-workshop';
+import type { DraftDatabase } from '../tools/editorial/d1-draft';
 
 const origin = 'https://dday-editorial-testv1.brandonbudia19.workers.dev';
 const signedIn = { access: { getIdentity: async () => ({ email: 'admin@example.test' }) } };
@@ -64,4 +65,43 @@ test('workshop does not follow or relay a redirect for a catalogue media request
   const response = await workshop.fetch(new Request(origin + mediaPath), env, signedIn);
   assert.equal(response.status, 502);
   assert.equal(response.headers.get('Location'), null);
+});
+
+test('studio exposes the candidate as soon as it reports a completed build', async (context) => {
+  const baseline = '10000000-0000-4000-8000-000000000000';
+  const candidate = '20000000-0000-4000-8000-000000000000';
+  const revision = 'a'.repeat(64);
+  const ready = { status: 'ready', public_version: candidate, baseline_version: baseline, revision };
+  let visibleInReadyQuery = false;
+  const database: DraftDatabase = {
+    prepare(query) {
+      return {
+        bind() { return this; },
+        async first<Row>() {
+          if (query.startsWith('UPDATE editorial_build')) return null;
+          if (query.includes('FROM editorial_draft')) return { revision, draft: '{}' } as Row;
+          if (query.includes("WHERE status = 'ready'")) return visibleInReadyQuery ? ready as Row : null;
+          if (query.includes('FROM editorial_build')) {
+            visibleInReadyQuery = true;
+            return ready as Row;
+          }
+          throw new Error('Unexpected query');
+        },
+      };
+    },
+  };
+  context.mock.method(globalThis, 'fetch', async (url: string) => {
+    const result = url.endsWith('/deployments')
+      ? { deployments: [{ id: '30000000-0000-4000-8000-000000000000', versions: [{ version_id: baseline, percentage: 100 }] }] }
+      : { items: [candidate, baseline].map(id => ({ id, metadata: { created_on: '2026-12-09T00:00:00Z' } })) };
+    return Response.json({ success: true, result });
+  });
+  const env = { ASSETS: { fetch: async () => assert.fail('the studio does not read assets') }, EDITORIAL_DRAFTS: database,
+    TESTV1_PUBLICATION_TOKEN: 'fixture', TESTV1_GITHUB_ACTIONS_TOKEN: 'fixture', TESTV1_PREVIEW_PROTECTED: 'true', TESTV1_WORKFLOW_COMMIT: 'b'.repeat(40) };
+  const response = await workshop.fetch(new Request(origin + '/api/studio'), env, signedIn);
+  const studio = await response.json();
+  assert.equal(studio.build.status, 'ready');
+  assert.equal(studio.previewVersion, candidate);
+  assert.ok(studio.versions.some(({ id }: { id: string }) => id === candidate));
+  assert.equal(studio.canActivate, true);
 });
