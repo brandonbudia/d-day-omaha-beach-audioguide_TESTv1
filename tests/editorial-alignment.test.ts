@@ -1,10 +1,25 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { compareAlignment, type AlignmentInput, type AlignmentObservation } from '../tools/editorial/alignment';
+import { acousticReference, reviewAcousticEvidence } from '../tools/editorial/acoustic-alignment';
 
 const sha256 = 'a'.repeat(64);
 const engine = { id: 'fixture-import', version: '1' };
 const interval = (startSeconds: number, endSeconds: number) => ({ startSeconds, endSeconds });
+
+test('acoustic evidence proposes only whole, contiguous phrases and never splits an engine interval', () => {
+  const reference = acousticReference(['Das Museum.', 'Es öffnet.'])!;
+  const observations = inputs('de', reference.reference, [
+    { text: 'Das', timing: interval(.2, .4) }, { text: 'Museum', timing: interval(.4, 1) },
+    { text: 'Es öffnet', timing: interval(1.3, 2) },
+  ]).observations;
+  const proposal = reviewAcousticEvidence({ ...reference, stationId: '23', language: 'de', audioSha256: sha256, bytes: 42 },
+    { durationSeconds: 12, observations, metrics: { seconds: 2 } });
+  assert.deepEqual(proposal.comparison.segments, [{ text: 'Das Museum.', phraseIndex: 0, ...interval(.2, 1) }]);
+  assert.deepEqual(proposal.comparison.wordTimings, []);
+  assert.deepEqual(proposal.comparison.units.slice(2).map(unit => unit.status), ['untimed', 'untimed']);
+  assert.notEqual(proposal.referenceSha256, acousticReference(['Das Museum!', 'Es öffnet.'])?.referenceSha256);
+});
 
 function inputs(language: AlignmentInput['language'], reference: string[], items: AlignmentObservation[], mode: 'words' | 'phrases' = 'words'): AlignmentInput {
   return { language, audio: { sha256, durationSeconds: 12 }, reference, observations: { audioSha256: sha256, language, mode, engine, items } };

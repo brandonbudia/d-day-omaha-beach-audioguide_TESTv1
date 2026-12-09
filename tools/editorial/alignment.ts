@@ -97,7 +97,7 @@ function exactMatches(reference: readonly ReferenceUnit[], observed: readonly { 
 }
 
 /** Reviews imported evidence. It neither recognizes speech nor publishes a transcript. */
-export function compareAlignment(input: AlignmentInput) {
+export function compareAlignment(input: AlignmentInput, { derivePhraseBounds = false } = {}) {
   const started = performance.now();
   const observed = validateObservations(input);
   const mode = input.observations.mode;
@@ -113,17 +113,34 @@ export function compareAlignment(input: AlignmentInput) {
   const units = reference.map(({ text, phraseIndex, tokenIndex }, index) => {
     const { observedIndex, possible } = matches[index];
     const evidence = observedIndex === null ? undefined : observed[observedIndex];
-    const timing = evidence?.timing && !evidence.uncertain && (wholePhrases || wordTimesAllowed) ? { ...evidence.timing } : null;
+    const timing = evidence?.timing && !evidence.uncertain && (wholePhrases || wordTimesAllowed || derivePhraseBounds) ? { ...evidence.timing } : null;
     const status: ComparisonStatus = observedIndex === null ? possible ? 'ambiguous' : 'omitted' : timing ? 'timed' : 'untimed';
     return { text, phraseIndex, tokenIndex, observedIndex, timing, status };
   });
   const insertions = observed.flatMap((entry, index) => possibleObservations[index] ? [] : [{ index, text: entry.text, timing: entry.timing ?? null }]);
   const segments = wholePhrases ? units.flatMap(({ text, phraseIndex, timing }) => timing ? [{ text, phraseIndex, ...timing }] : []) : [];
+  if (!wholePhrases && derivePhraseBounds) {
+    const phrases = new Map<number, typeof units>();
+    for (const unit of units) {
+      const phrase = phrases.get(unit.phraseIndex) ?? [];
+      phrase.push(unit);
+      phrases.set(unit.phraseIndex, phrase);
+    }
+    for (const [phraseIndex, phrase] of phrases) {
+      const first = phrase[0];
+      const last = phrase.at(-1);
+      const observedStart = first.observedIndex;
+      if (first.timing && last?.timing && observedStart !== null &&
+          phrase.every((unit, index) => unit.timing && unit.observedIndex === observedStart + index)) {
+        segments.push({ text: input.reference[phraseIndex], phraseIndex, startSeconds: first.timing.startSeconds, endSeconds: last.timing.endSeconds });
+      }
+    }
+  }
   const wordTimings = !wholePhrases && wordTimesAllowed ? units.flatMap(({ text, phraseIndex, tokenIndex, timing }) =>
     timing && tokenIndex !== null ? [{ text, phraseIndex, tokenIndex, ...timing }] : []) : [];
   const timed = units.filter(({ status }) => status === 'timed').length;
   const warnings = ['Les divergences et les temps importés doivent être vérifiés à l’écoute.'];
-  if (!wholePhrases && !wordTimesAllowed) warnings.push('Pour cette langue, importer des bornes par phrase.');
+  if (!wholePhrases && !wordTimesAllowed && !derivePhraseBounds) warnings.push('Pour cette langue, importer des bornes par phrase.');
   return {
     version: 1 as const,
     status: 'review-required' as const,
