@@ -8,6 +8,8 @@ import { editorialCatalog } from './catalogue';
 import { visitorHomeUrl } from './cloudflare-workshop';
 import { privateStorageOrigin } from './cloudflare-media';
 import { cloudflarePublicationPlan } from './cloudflare-publication';
+import { codeCommit } from './cloudflare-build-jobs';
+import { isVisitorAsset, visitorContentTypes, visitorAssetConfiguration } from './visitor-assets';
 
 const [configPath, wrangler, candidatePath, expectedActive] = process.argv.slice(2);
 const account = process.env.CLOUDFLARE_ACCOUNT_ID;
@@ -29,10 +31,10 @@ if (config.d1_databases && (!workshop || config.d1_databases.length !== 1 || dat
     database.database_name !== 'dday-editorial-testv1-drafts' || database.database_id !== '4f588761-c383-4e34-b605-0833e1e48254')) {
   throw new Error('Liaison D1 hors du périmètre TESTv1.');
 }
+if (config.vars?.TESTV1_WORKFLOW_COMMIT !== undefined && (!workshop || !codeCommit.test(config.vars.TESTV1_WORKFLOW_COMMIT))) {
+  throw new Error('Le commit du workflow TESTv1 doit être une empreinte Git complète.');
+}
 
-const types = new Map(Object.entries({ '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.js': 'application/javascript', '.mjs': 'application/javascript', '.json': 'application/json', '.mp3': 'audio/mpeg',
-  '.png': 'image/png', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' }));
 const publishedAudio = new Set(editorialCatalog.stations.flatMap((station) => station.audio
   .filter((audio) => audio.status !== 'unavailable').map(({ url }) => url.split('?')[0])));
 const contentHash = /^[a-f0-9]{64}$/;
@@ -59,19 +61,15 @@ if (stage && !stageBaseline) {
 }
 async function visitorManifest(directory: string) {
   const manifest: Record<string, { hash: string; size: number }> = Object.create(null);
+  const audio = new Set([...publishedAudio, ...candidateMedia.keys()]);
   const byHash = new Map<string, { file: string; type: string; size: number }>();
   for (const entry of await readdir(directory, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile()) continue;
     const file = join(entry.parentPath, entry.name);
     const url = '/' + relative(directory, file).split(sep).join('/');
     const extension = extname(file);
-    const type = types.get(extension);
-    const visitorAsset = ['/index.html', '/manifest.json', '/robots.txt', '/fonts/opendyslexic/OFL.txt'].includes(url) ||
-      /^\/(?:sw|workbox-[a-f0-9]+|registerSW|offline-shell-worker-[a-f0-9]+)\.js$/.test(url) ||
-      (url.startsWith('/assets/') && !url.startsWith('/assets/aistudio/') && /^\.(?:js|css|png|webp|svg|woff2)$/.test(extension)) ||
-      (/^\/(?:images|icons)\//.test(url) && /^\.(?:png|webp|svg)$/.test(extension)) ||
-      (url.startsWith('/fonts/') && extension === '.woff2') || /^\/[^/]+\.(?:png|webp|svg)$/.test(url) || publishedAudio.has(url) || candidateMedia.has(url);
-    if (!type || !visitorAsset) continue;
+    const type = visitorContentTypes.get(extension);
+    if (!type || !isVisitorAsset(url, audio)) continue;
     const bytes = await readFile(file);
     if (bytes.length > 25 * 1024 * 1024) throw new Error('Un fichier dépasse la limite des Assets Workers.');
     const expected = candidateMedia.get(url);
@@ -126,10 +124,11 @@ if (stage) {
 }
 async function visitorUpload() {
   const { manifest, byHash } = await visitorManifest(visitorDirectory);
+  const lengths = Object.fromEntries(Object.entries(manifest).filter(([path]) => path.endsWith('.mp3')).map(([path, asset]) => [path, asset.size]));
   console.log(`${config.name} · ${Object.keys(manifest).length} fichiers autorisés`);
   const session = await call<{ jwt: string; buckets: string[][] }>(`${script}/assets-upload-session`, 'POST', 'Manifeste des fichiers', JSON.stringify({ manifest }));
   const pending = session.result.buckets.flat();
-  if (!pending.length) return session.result.jwt;
+  if (!pending.length) return { jwt: session.result.jwt, lengths };
   const batches: string[][] = [];
   for (const bucket of session.result.buckets) {
     let batch: string[] = [];
@@ -163,11 +162,12 @@ async function visitorUpload() {
     }
     sent += batch.length;
     if (sent % 10 < batch.length || sent === pending.length) console.log(`${sent} / ${pending.length} fichiers transférés`);
-    if (uploaded.status === 201 && uploaded.result?.jwt) return uploaded.result.jwt;
+    if (uploaded.status === 201 && uploaded.result?.jwt) return { jwt: uploaded.result.jwt, lengths };
   }
   throw new Error('Cloudflare n’a pas confirmé le transfert complet.');
 }
 
+const visitorAssets = workshop ? null : await visitorUpload();
 const metadata = {
   compatibility_date: config.compatibility_date,
   annotations: { 'workers/message': stageBaseline ? 'TESTv1 · plages HTTP sur les pistes existantes'
@@ -181,11 +181,13 @@ const metadata = {
           text: JSON.stringify(cloudflarePublicationPlan(config.vars.TESTV1_PUBLICATION_PLAN)) }]),
         ...(config.vars?.TESTV1_PUBLICATION_PLAN && process.env.TESTV1_WORKER_EDITOR_TOKEN ? [{ name: 'TESTV1_PUBLICATION_TOKEN', type: 'secret_text',
           text: process.env.TESTV1_WORKER_EDITOR_TOKEN }] : []),
+        ...(config.vars?.TESTV1_WORKFLOW_COMMIT ? [{ name: 'TESTV1_WORKFLOW_COMMIT', type: 'plain_text', text: config.vars.TESTV1_WORKFLOW_COMMIT }] : []),
+        ...(config.vars?.TESTV1_PREVIEW_PROTECTED === 'true' ? [{ name: 'TESTV1_PREVIEW_PROTECTED', type: 'plain_text', text: 'true' }] : []),
         ...(database ? [{ name: 'EDITORIAL_DRAFTS', type: 'd1', id: database.database_id }] : []),
       ],
       keep_assets: false, keep_bindings: ['secret_text'], observability: { enabled: false } }
-    : { assets: { jwt: await visitorUpload(), config: { not_found_handling: 'single-page-application', run_worker_first: ['/audio/*'] } },
-      main_module: 'visitor.mjs', bindings: [{ name: 'ASSETS', type: 'assets' }] }),
+    : { assets: { jwt: visitorAssets!.jwt, config: visitorAssetConfiguration }, main_module: 'visitor.mjs',
+      bindings: [{ name: 'ASSETS', type: 'assets' }, { name: 'VISITOR_AUDIO_LENGTHS', type: 'json', json: visitorAssets!.lengths }] }),
 };
 const upload = new FormData();
 upload.set('metadata', JSON.stringify(metadata));
@@ -196,6 +198,8 @@ else {
   upload.set('visitor.mjs', new Blob([module.outputFiles[0].text], { type: 'application/javascript+module' }), 'visitor.mjs');
 }
 if (stage) {
+  console.log(JSON.stringify({ audioRouting: metadata.assets?.config.run_worker_first,
+    audioResources: Object.keys(visitorAssets!.lengths).length }));
   const { result } = await call<{ id: string }>(`${script}/versions`, 'POST', 'Création de la version de recette', upload);
   if (!versionId.test(result.id) || result.id === expectedActive) throw new Error('Identifiant de version de recette inattendu.');
   await assertActiveVersion();

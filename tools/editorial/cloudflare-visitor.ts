@@ -46,8 +46,9 @@ function partialBody(body: ReadableStream<Uint8Array>, start: number, length: nu
 }
 
 export default {
-  async fetch(request: Request, env: { ASSETS: AssetBinding }) {
-    const path = new URL(request.url).pathname;
+  async fetch(request: Request, env: { ASSETS: AssetBinding; VISITOR_AUDIO_LENGTHS?: Record<string, number> }) {
+    const url = new URL(request.url);
+    const path = url.pathname;
     if ((request.method !== 'GET' && request.method !== 'HEAD') || !/^\/audio\/.+\.mp3$/i.test(path)) return env.ASSETS.fetch(request);
     const rangeHeader = request.headers.get('Range');
     const assetHeaders = new Headers(request.headers);
@@ -56,9 +57,11 @@ export default {
     if (rangeHeader) assetHeaders.set('Accept-Encoding', 'identity');
     const full = await env.ASSETS.fetch(new Request(request, { headers: assetHeaders }));
     if (full.status !== 200 || full.headers.get('Content-Type')?.split(';')[0] !== 'audio/mpeg') return full;
-    const size = Number(full.headers.get('Content-Length'));
+    const size = Number(full.headers.get('Content-Length')) || env.VISITOR_AUDIO_LENGTHS?.[path] || 0;
     if (!Number.isSafeInteger(size) || size <= 0 || !['', 'identity'].includes(full.headers.get('Content-Encoding') ?? '')) return full;
     const headers = new Headers(full.headers);
+    if (/^[a-f0-9]{8}-dday-audioguide-testv1\.brandonbudia19\.workers\.dev$/.test(url.hostname)) headers.set('Cache-Control', 'private, no-store');
+    headers.set('X-DDAY-Audio-Proxy', 'range-v1');
     headers.set('Accept-Ranges', 'bytes');
     const range = request.method === 'GET' && ifRangeMatches(request.headers.get('If-Range'), full.headers) ? audioRange(rangeHeader, size) : undefined;
     if (range === undefined || !full.body) return new Response(full.body, { status: 200, headers });

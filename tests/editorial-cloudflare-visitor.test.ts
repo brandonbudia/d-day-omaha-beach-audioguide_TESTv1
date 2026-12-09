@@ -59,3 +59,12 @@ test('a range request does not reinterpret a missing audio path served by the SP
   assert.equal(missing.headers.get('Content-Range'), null);
   assert.equal(await missing.text(), '<!doctype html>');
 });
+
+test('the uploaded manifest supplies the size if the Assets binding omits Content-Length', async () => {
+  const response = await visitor.fetch(new Request(origin + path, { headers: { Range: 'bytes=3-5' } }),
+    { ASSETS: { fetch: async () => new Response(bytes, { headers: { 'Content-Type': 'audio/mpeg' } }) },
+      VISITOR_AUDIO_LENGTHS: { [path.split('?')[0]]: 8 } });
+  assert.equal(response.status, 206);
+  assert.equal(response.headers.get('Content-Range'), 'bytes 3-5/8');
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes.slice(3, 6));
+});
