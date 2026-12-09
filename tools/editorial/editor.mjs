@@ -628,6 +628,7 @@ const languages = setupLanguageEditor({
     const proposal = station.media.find((item) => item.kind === 'audio' && item.language === language);
     const mediaUrl = proposal ? proposalUrl(station.id, proposal) : publishedAudio?.status !== 'unavailable' ? publishedAudio?.url : '';
     return { station, original, language, publishedAudio, proposal, mediaUrl, studio: !!studio && (!proposal || !!hasMediaStore()),
+      canAlign: !!(studio?.canAlign && proposal && !station.archived),
       sha256: proposal?.sha256 ?? (publishedAudio?.status === 'ready' ? publishedAudio.sha256 : ''), corpusRevision: catalog.revision };
   },
   save(id, kind, language, value) {
@@ -636,6 +637,14 @@ const languages = setupLanguageEditor({
       const next = structuredClone(draft);
       const station = next.stations.find((item) => item.id === id);
       if (!station || station.archived) throw new Error('Cette station est archivée ou indisponible.');
+      if (kind === 'transcripts') {
+        const previous = station.transcripts?.[language];
+        if (value.review !== 'validated' && previous?.review === 'validated') (station.approvedTranscripts ??= {})[language] = previous;
+        if (value.review === 'validated' && station.approvedTranscripts) {
+          delete station.approvedTranscripts[language];
+          if (!Object.keys(station.approvedTranscripts).length) delete station.approvedTranscripts;
+        }
+      }
       (station[kind] ??= {})[language] = value;
       updateDraft(next, 'Contenu par langue enregistré dans le brouillon.');
       return true;

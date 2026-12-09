@@ -14,6 +14,7 @@ export interface EditorialLanguageDraft {
     sector: string;
     translations?: Partial<Record<SupportedLanguage, TranslationDraft>>;
     transcripts?: Partial<Record<SupportedLanguage, TranscriptDraft & { review: 'draft' | 'review' | 'validated' }>>;
+    approvedTranscripts?: Partial<Record<SupportedLanguage, TranscriptDraft & { review: 'validated' }>>;
   }[];
 }
 
@@ -32,13 +33,16 @@ export function reviewCandidateLanguages(draft: EditorialLanguageDraft, resolveA
       else if (!complete) errors.push(`${label} : la traduction validée présente des champs manquants.`);
       else (translations[value.language] ??= {})[station.id] = value.fields;
     }
-    for (const value of Object.values(station.transcripts ?? {})) {
-      const label = `Station ${station.id} · ${value.language.toUpperCase()}`;
-      if (value.review !== 'validated') {
-        warnings.push(`${label} : transcription en attente de relecture, absente de la version.`);
-        continue;
+    for (const proposal of Object.values(station.transcripts ?? {})) {
+      const { language } = proposal;
+      const label = `Station ${station.id} · ${language.toUpperCase()}`;
+      const audio = resolveAudio(station.id, language);
+      const prior = station.approvedTranscripts?.[language];
+      const value = proposal.review === 'validated' ? proposal : prior?.audioSha256 === audio?.sha256 ? prior : undefined;
+      if (proposal.review !== 'validated') {
+        warnings.push(`${label} : la proposition attend une relecture${value ? ', transcription validée conservée' : ''}.`);
       }
-      const audio = resolveAudio(station.id, value.language);
+      if (!value) continue;
       const checked = audio && validateTranscriptDraft(value, { audio, corpusRevision: draft.base });
       if (!audio || !checked?.preview || checked.issues.length) {
         errors.push(`${label} : transcription incompatible avec le corpus, le MP3 ou ses limites temporelles.`);

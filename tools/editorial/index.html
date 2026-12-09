@@ -177,6 +177,13 @@
             </form>
             <details id="alignment-panel">
               <summary>Examiner des observations horodatées</summary>
+              <form id="acoustic-form" hidden>
+                <label>Texte à synchroniser <textarea id="acoustic-reference" rows="4" maxlength="3600" required></textarea></label>
+                <label>Importer le texte <input id="acoustic-text-file" type="file" accept="text/plain,.txt"></label>
+                <p class="muted">Un passage par ligne. MP3 proposé de trois minutes maximum.</p>
+                <button type="submit" id="acoustic-start">Générer la synchronisation</button>
+                <p id="acoustic-status" role="status"></p>
+              </form>
               <form id="alignment-form">
                 <p class="muted">Importez le JSON structuré lié à ce MP3. Les observations ne modifient pas le brouillon avant votre confirmation.</p>
                 <label>Texte à comparer<select id="alignment-reference"><option value="manual">Passages saisis ci-dessus</option><option value="draft">Brouillon enregistré</option><option value="published">Texte d’origine</option></select></label>

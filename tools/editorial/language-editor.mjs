@@ -43,6 +43,7 @@ export function setupLanguageEditor({ getContext, save, api }) {
   const audio = $('transcript-audio');
   selector.replaceChildren(...LANGUAGES.map((id) => new Option(names.of(id), id)));
   let context, model, saved, original, comparison, intervalEnd, activeKey;
+  let acousticJob, acousticTimer, acousticResult = false, acousticBusy = false, acousticSeen = false, acousticQuery = 0;
   const undo = [];
 
   function report(message, error = false) {
@@ -61,9 +62,66 @@ export function setupLanguageEditor({ getContext, save, api }) {
 
   function clearComparison() {
     comparison = undefined;
+    acousticResult = false;
     $('alignment-report').textContent = '';
     $('alignment-issues').replaceChildren();
     $('alignment-apply').hidden = true;
+  }
+
+  function showComparison(result, generated = false) {
+    comparison = result;
+    acousticResult = generated;
+    const issues = comparison.units.filter(({ status }) => status !== 'timed').map(({ text, status, phraseIndex }) =>
+      `Passage ${phraseIndex + 1} · ${observedStates[status] ?? status} · ${text}`);
+    issues.push(...comparison.insertions.map(({ text }) => `Ajout observé · ${text}`), ...comparison.warnings);
+    $('alignment-issues').replaceChildren(...issues.slice(0, 60).map(value => {
+      const item = document.createElement('li');
+      item.textContent = value;
+      return item;
+    }));
+    $('alignment-report').textContent = `${comparison.metrics.timed}/${comparison.metrics.referenceUnits} éléments horodatés · ${issues.length} observations à examiner${issues.length > 60 ? ' · 60 affichées' : ''}.`;
+    $('alignment-apply').hidden = !comparison.reference.length;
+  }
+
+  const acousticReference = () => $('acoustic-reference').value.split(/\r?\n/).map(text => text.trim()).filter(Boolean);
+  const sameReference = (reference) => JSON.stringify(reference) === JSON.stringify(acousticReference());
+  const acousticPending = () => ['queued', 'dispatching', 'running'].includes(acousticJob?.status);
+  const acousticSelection = () => ({ stationId: context.station.id, language: context.language, audioSha256: context.sha256 });
+
+  function renderAcousticJob() {
+    $('acoustic-start').disabled = acousticBusy || acousticPending();
+    if (!acousticJob) return;
+    const labels = { queued: 'Demande enregistrée', dispatching: 'En attente du runner GitHub', running: 'Analyse en cours',
+      failed: 'Analyse interrompue. Vérifiez la durée du MP3 puis relancez si nécessaire.', ready: 'Proposition prête pour la relecture' };
+    $('acoustic-status').textContent = labels[acousticJob.status] + (acousticJob.runId ? ` · exécution ${acousticJob.runId}` : '');
+    if (acousticJob.status === 'ready') {
+      if (sameReference(acousticJob.reference) && acousticJob.result?.comparison) showComparison(acousticJob.result.comparison, true);
+      else {
+        if (acousticResult) clearComparison();
+        $('acoustic-status').textContent += ' · Le texte affiché a changé depuis cette demande.';
+      }
+    }
+  }
+
+  async function loadAcousticJob() {
+    if (!context?.canAlign) return;
+    clearTimeout(acousticTimer);
+    const key = activeKey;
+    const query = ++acousticQuery;
+    try {
+      const { job } = await api(`alignment?${new URLSearchParams(acousticSelection())}`);
+      if (query !== acousticQuery || key !== activeKey) return;
+      if (job && !acousticSeen && !$('acoustic-reference').value.trim()) $('acoustic-reference').value = job.reference.join('\n');
+      acousticSeen = true;
+      acousticJob = job;
+      renderAcousticJob();
+      if (acousticPending()) acousticTimer = setTimeout(loadAcousticJob, 3500);
+    } catch (error) {
+      if (query === acousticQuery && key === activeKey) {
+        $('acoustic-status').textContent = error.message;
+        if (acousticPending()) acousticTimer = setTimeout(loadAcousticJob, 7000);
+      }
+    }
   }
 
   function renderTranslation() {
@@ -174,6 +232,7 @@ export function setupLanguageEditor({ getContext, save, api }) {
     $('transcript-save').disabled ||= !context.sha256;
     $('transcript-undo').disabled = !undo.length || context.station.archived;
     $('alignment-panel').hidden = !context.studio || !context.sha256 || context.station.archived;
+    $('acoustic-form').hidden = !context.canAlign;
     renderRows();
     renderStatus();
   }
@@ -188,6 +247,15 @@ export function setupLanguageEditor({ getContext, save, api }) {
     const translation = station.translations?.[language];
     if (!reset && key === activeKey && previous?.station.archived === station.archived) { renderStatus(); return; }
     activeKey = key;
+    acousticQuery++;
+    clearTimeout(acousticTimer);
+    acousticJob = null;
+    acousticSeen = false;
+    acousticBusy = false;
+    $('acoustic-reference').value = '';
+    $('acoustic-text-file').value = '';
+    $('acoustic-status').textContent = '';
+    renderAcousticJob();
     original = undefined;
     undo.length = 0;
     model = {
@@ -206,6 +274,7 @@ export function setupLanguageEditor({ getContext, save, api }) {
     $('transcript-player').hidden = !mediaUrl;
     renderTranslation();
     renderTranscript();
+    if ($('alignment-panel').open) void loadAcousticJob();
     if (!context.original) return;
     const params = new URLSearchParams({ stationId: station.id, language });
     api(`languages?${params}`).then((result) => {
@@ -315,18 +384,51 @@ export function setupLanguageEditor({ getContext, save, api }) {
         ...(referenceSource === 'manual' ? { referenceSegments: model.rows.map(({ text }) => text) } : {}),
       });
       if (activeKey !== key) return;
-      comparison = result.comparison;
-      const issues = comparison.units.filter(({ status }) => status !== 'timed').map(({ text, status, phraseIndex }) =>
-        `Passage ${phraseIndex + 1} · ${observedStates[status] ?? status} · ${text}`);
-      issues.push(...comparison.insertions.map(({ text }) => `Ajout observé · ${text}`), ...comparison.warnings);
-      $('alignment-issues').replaceChildren(...issues.slice(0, 60).map((value) => { const item = document.createElement('li'); item.textContent = value; return item; }));
-      $('alignment-report').textContent = `${comparison.metrics.timed}/${comparison.metrics.referenceUnits} éléments horodatés · ${issues.length} observations à examiner${issues.length > 60 ? ' · 60 affichées' : ''}.`;
-      $('alignment-apply').hidden = !comparison.reference.length;
+      showComparison(result.comparison);
     } catch (error) {
       if (activeKey === key) $('alignment-report').textContent = error instanceof SyntaxError ? 'Le fichier JSON est illisible.' : error.message;
     } finally { button.disabled = false; }
   });
+  $('alignment-panel').addEventListener('toggle', () => {
+    if ($('alignment-panel').open) void loadAcousticJob();
+  });
+  $('acoustic-reference').addEventListener('input', () => {
+    acousticSeen = true;
+    renderAcousticJob();
+  });
+  $('acoustic-text-file').addEventListener('change', async (event) => {
+    const file = event.target.files[0];
+    if (!file) return;
+    if (file.size > 3600) { $('acoustic-status').textContent = 'Le texte importé dépasse 3 600 octets.'; return; }
+    const key = activeKey;
+    try {
+      const content = await file.text();
+      if (activeKey !== key) return;
+      $('acoustic-reference').value = content;
+      acousticSeen = true;
+      renderAcousticJob();
+    } catch { if (activeKey === key) $('acoustic-status').textContent = 'Impossible de lire ce fichier texte.'; }
+  });
+  $('acoustic-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (!context?.canAlign || acousticBusy || acousticPending()) return;
+    const key = activeKey;
+    const reference = acousticReference();
+    acousticBusy = true;
+    renderAcousticJob();
+    try {
+      await api('alignment', 'POST', { ...acousticSelection(), reference });
+      if (activeKey !== key) return;
+      clearComparison();
+      await loadAcousticJob();
+    } catch (error) {
+      if (activeKey === key) $('acoustic-status').textContent = error.message;
+    } finally {
+      if (activeKey === key) { acousticBusy = false; $('acoustic-start').disabled = acousticPending(); }
+    }
+  });
   $('alignment-apply').addEventListener('click', () => {
+    if (acousticResult && !sameReference(comparison?.reference)) return;
     if (!comparison || !window.confirm('Utiliser les propositions sur ces passages ? Examinez les anomalies avant la validation.')) return;
     checkpoint();
     const previous = model.rows;

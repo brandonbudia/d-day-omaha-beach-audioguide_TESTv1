@@ -116,8 +116,13 @@ export function validateDraft(input, catalog) {
       [key, text(station[key], limit, `Station ${station.id} — ${key}`, key === 'title')]));
     const translations = languageEntries(station.translations, (value, language) => validateTranslation(value, language, station.id));
     const transcripts = languageEntries(station.transcripts, (value, language) => validateTranscript(value, language, station.id));
+    const approvedTranscripts = languageEntries(station.approvedTranscripts, (value, language) => {
+      if (value.review !== 'validated') throw new Error('La transcription conservée doit avoir été validée.');
+      return validateTranscript(value, language, station.id);
+    });
     return { id: station.id, ...fields, archived: station.archived, media: validateMediaList(station.media),
-      ...(translations ? { translations } : {}), ...(transcripts ? { transcripts } : {}) };
+      ...(translations ? { translations } : {}), ...(transcripts ? { transcripts } : {}),
+      ...(approvedTranscripts ? { approvedTranscripts } : {}) };
   });
   if (catalog.stations.some(({ id }) => !ids.has(id))) {
     throw new Error('Une station d’origine manque. Utilisez l’archivage pour conserver son identifiant.');

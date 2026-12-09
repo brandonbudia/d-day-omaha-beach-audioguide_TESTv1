@@ -14,7 +14,7 @@ const version = '00000000-0000-0000-0000-000000000001';
 test('editorial build preserves its draft snapshot, is claimed by one run and cannot be finished by an obsolete attempt', async (context) => {
   const sqlite = new DatabaseSync(':memory:');
   context.after(() => sqlite.close());
-  for (const migration of ['0001_draft.sql', '0004_builds.sql']) sqlite.exec(readFileSync(new URL('../tools/editorial/d1/' + migration, import.meta.url), 'utf8'));
+  for (const migration of ['0001_draft.sql', '0004_builds.sql', '0006_acoustic_alignment.sql']) sqlite.exec(readFileSync(new URL('../tools/editorial/d1/' + migration, import.meta.url), 'utf8'));
   sqlite.prepare('INSERT INTO editorial_draft(slot,revision,draft) VALUES(1,?,?)').run(revision, '{"title":"Original"}');
   const database = { prepare(query: string) {
     const statement = sqlite.prepare(query);
@@ -46,6 +46,23 @@ test('editorial build preserves its draft snapshot, is claimed by one run and ca
   time += 91_000;
   assert.equal((await builds.failExpired())?.id, stalled.job.id);
   assert.equal((await builds.latest())?.status, 'failed');
+
+  const alignmentInput = { stationId: '23', language: 'fr' as const, audioSha256: '1'.repeat(64),
+    reference: ['Bonjour, musée.'], referenceSha256: '2'.repeat(64), bytes: 42 };
+  const alignment = await builds.enqueueAlignment('c'.repeat(64), code, alignmentInput);
+  assert(alignment);
+  assert.equal(await builds.enqueue('c'.repeat(64), code), null);
+  assert.equal((await builds.latest())?.id, stalled.job.id);
+  await builds.dispatching(alignment.id);
+  const claimed = await builds.claim(alignment.id, code, 44, 1);
+  assert.equal(claimed?.draft, '{}');
+  assert.deepEqual(JSON.parse(claimed?.alignment_input ?? 'null'), alignmentInput);
+  assert.equal(await builds.finish(alignment.id, code, 44, 1, version), null);
+  assert.equal(await builds.finishAlignment(alignment.id, code, 44, 2, '{}'), null);
+  assert.equal((await builds.finishAlignment(alignment.id, code, 44, 1, '{}'))?.id, alignment.id);
+  assert.equal((await builds.latestAlignment(alignmentInput))?.status, 'ready');
+  assert.equal(await builds.latestAlignment({ ...alignmentInput, audioSha256: 'b'.repeat(64) }), null);
+  assert.equal((await builds.load(alignment.id))?.public_version, null);
 });
 
 test('the GitHub dispatch carries only a build identifier and uses the TESTv1 branch', async () => {

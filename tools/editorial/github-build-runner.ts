@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
-import { extname, isAbsolute, join, relative, sep } from 'node:path';
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { buildEditorialCandidate } from './candidate-build';
+import { reviewAcousticEvidence, type AcousticRequest } from './acoustic-alignment';
 import { editorialCatalog } from './catalogue';
 import { buildAudience, buildBranch, buildId, buildRepository, codeCommit } from './cloudflare-build-jobs';
 import { isVisitorAsset, visitorContentTypes } from './visitor-assets';
@@ -48,11 +49,40 @@ async function broker(step: string, value?: object | FormData) {
 }
 class BuildServiceResponseError extends Error {}
 
-let phase = 'claim';
-try {
-  const claim = await broker('claim', {});
-  const { draft } = await claim.json() as { draft: EditorialDraft };
-  const workspace = await mkdtemp(join(runnerTemp, 'dday-testv1-'));
+async function privateMedia(sha256: string, bytes: number, path: string) {
+  if (!/^[a-f0-9]{64}$/.test(sha256)) throw new Error('Invalid media checksum');
+  const data = Buffer.from(await (await broker('media/' + sha256)).arrayBuffer());
+  if (data.length !== bytes || createHash('sha256').update(data).digest('hex') !== sha256) throw new Error('Private media checksum changed');
+  await writeFile(path, data, { flag: 'wx' });
+}
+
+async function runAlignment(input: AcousticRequest, workspace: string) {
+  phase = 'alignment-setup';
+  const script = resolve('scripts/observe-editorial-speech.py');
+  const venv = join(workspace, 'engine');
+  const python = join(venv, 'bin', 'python');
+  const model = join(workspace, 'model');
+  const options = { cwd: workspace, stdio: 'ignore' as const, timeout: 240_000,
+    env: { PATH: process.env.PATH, HF_HOME: join(workspace, 'models'), HF_HUB_DISABLE_TELEMETRY: '1',
+      HF_HUB_DISABLE_PROGRESS_BARS: '1', PYTHONNOUSERSITE: '1', PIP_DISABLE_PIP_VERSION_CHECK: '1' } };
+  execFileSync('python3', ['-m', 'venv', venv], options);
+  execFileSync(python, ['-m', 'pip', 'install', '--no-cache-dir', '--only-binary=:all:', 'faster-whisper==1.2.1'], options);
+  execFileSync(python, [script, '--model', model, '--download'], options);
+
+  phase = 'alignment-audio';
+  const audio = join(workspace, 'source.mp3');
+  const output = join(workspace, 'observations.json');
+  await privateMedia(input.audioSha256, input.bytes, audio);
+  phase = 'alignment-inference';
+  execFileSync(python, [script, '--model', model, '--audio', audio, '--sha256', input.audioSha256,
+    '--language', input.language, '--output', output], { ...options, env: { ...options.env, HF_HUB_OFFLINE: '1' } });
+  phase = 'alignment-review';
+  const result = reviewAcousticEvidence(input, JSON.parse(await readFile(output, 'utf8')));
+  await broker('alignment', result);
+  console.log('TESTv1 acoustic proposal stored for review.');
+}
+
+async function runCandidate(draft: EditorialDraft, workspace: string) {
   const output = join(workspace, 'visitor');
   const media = new Map<string, string>();
   process.env.VITE_EDITORIAL_AUTH_READY = 'true';
@@ -61,10 +91,8 @@ try {
   for (const { sha256, bytes } of draft.stations.flatMap(station => station.media)) {
     if (!/^[a-f0-9]{64}$/.test(sha256)) throw new Error('Invalid media checksum');
     if (media.has(sha256)) continue;
-    const data = Buffer.from(await (await broker('media/' + sha256)).arrayBuffer());
-    if (data.length !== bytes || createHash('sha256').update(data).digest('hex') !== sha256) throw new Error('Private media checksum changed');
     const path = join(workspace, sha256);
-    await writeFile(path, data, { flag: 'wx' });
+    await privateMedia(sha256, bytes, path);
     media.set(sha256, path);
   }
   phase = 'compile';
@@ -109,9 +137,18 @@ try {
   const { version } = await (await broker('complete', {})).json() as { version: string };
   if (!buildId.test(version)) throw new Error('No candidate version');
   console.log('TESTv1 candidate compiled and uploaded.');
+}
+
+let phase = 'claim';
+try {
+  const claim = await broker('claim', {});
+  const input = await claim.json() as { alignment: AcousticRequest } | { draft: EditorialDraft };
+  const workspace = await mkdtemp(join(runnerTemp, 'dday-testv1-'));
+  if ('alignment' in input) await runAlignment(input.alignment, workspace);
+  else await runCandidate(input.draft, workspace);
 } catch (error) {
   if (phase !== 'claim') await broker('failed', {}).catch(() => undefined);
   const reason = error instanceof BuildServiceResponseError ? ` (${error.message})` : '';
-  console.error(`TESTv1 candidate build stopped during ${phase}${reason}.`);
+  console.error(`TESTv1 editorial job stopped during ${phase}${reason}.`);
   process.exitCode = 1;
 }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { TranscriptAudioResource } from '../src/data/transcriptResolution';
 import { compareTranscriptText, describeEditorialTranslation, validateTranscriptDraft, type TranscriptDraft, type TranslationTarget } from '../tools/editorial/language-content';
+import { reviewCandidateLanguages, type EditorialLanguageDraft } from '../tools/editorial/candidate-language-plugin';
 
 const audio: TranscriptAudioResource = { id: '23', language: 'fr', sha256: 'a'.repeat(64), durationSeconds: 8, status: 'ready' };
 const target = { audio, corpusRevision: 'corpus-fixture-v1' };
@@ -12,6 +13,19 @@ const draft: TranscriptDraft = {
   ] }],
   referenceOnlyParagraphs: ['Texte de référence.'],
 };
+
+test('a new unapproved proposal preserves the validated transcript for the same recording', () => {
+  const project: EditorialLanguageDraft = { base: target.corpusRevision, stations: [{ id: '23', title: 'Recette',
+    subtitle: '', description: '', sector: '', approvedTranscripts: { fr: { ...draft, review: 'validated' } },
+    transcripts: { fr: { ...draft, review: 'review', segments: [{ text: 'Nouvelle proposition.', startSeconds: 1 }] } },
+  }] };
+  const retained = reviewCandidateLanguages(project, () => audio);
+  assert.deepEqual(retained.errors, []);
+  assert.equal(retained.transcripts.fr?.['23']?.segments[0].text, draft.segments[0].text);
+  const changedAudio = reviewCandidateLanguages(project, () => ({ ...audio, sha256: 'b'.repeat(64) }));
+  assert.deepEqual(changedAudio.errors, []);
+  assert.equal(changedAudio.transcripts.fr?.['23'], undefined);
+});
 
 test('word preview uses the public resolver, preserves exact text and never fills an untimed word', () => {
   const before = JSON.stringify(draft);

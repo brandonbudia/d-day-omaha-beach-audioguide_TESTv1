@@ -6,6 +6,7 @@ import { editorialCatalog } from './catalogue';
 import type { DraftDatabase } from './d1-draft';
 import type { EditorialDraft } from './releases';
 import { verifiesPrivateVersion } from './cloudflare-version-preview';
+import { acousticReference, maxAcousticResultBytes, type AcousticRequest, type reviewAcousticEvidence } from './acoustic-alignment';
 
 const provider = 'https://api.cloudflare.com/client/v4/accounts/99c7ae1f863e0451d885182a87552902/workers';
 const visitorScript = '/scripts/dday-audioguide-testv1';
@@ -24,8 +25,8 @@ class CloudflareBuildRequestError extends Error {
   constructor(readonly status: number) { super('Cloudflare did not confirm the build operation'); }
 }
 
-async function manifestBody(request: Request) {
-  if (Number(request.headers.get('Content-Length')) > maxManifest) throw new Error('Manifest too large');
+async function boundedJSON<T>(request: Request, maximum: number) {
+  if (Number(request.headers.get('Content-Length')) > maximum) throw new Error('Build request too large');
   const reader = request.body?.getReader();
   if (!reader) throw new Error('Missing manifest');
   const decoded = new TextDecoder();
@@ -34,9 +35,9 @@ async function manifestBody(request: Request) {
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return JSON.parse(text + decoded.decode()) as Record<string, Asset>;
+      if (done) return JSON.parse(text + decoded.decode()) as T;
       bytes += value.byteLength;
-      if (bytes > maxManifest) throw new Error('Manifest too large');
+      if (bytes > maximum) throw new Error('Build request too large');
       text += decoded.decode(value, { stream: true });
     }
   } finally { await reader.cancel().catch(() => undefined); }
@@ -54,7 +55,7 @@ async function cloudflare<T>(path: string, token: string, options: RequestInit) 
 
 export async function serveCloudflareBuild(request: Request, env: Environment, visitorModule: string) {
   const url = new URL(request.url);
-  const route = /^\/builds\/([a-f0-9-]{36})\/(claim|media\/[a-f0-9]{64}|manifest|assets|complete|failed)$/.exec(url.pathname);
+  const route = /^\/builds\/([a-f0-9-]{36})\/(claim|media\/[a-f0-9]{64}|manifest|assets|complete|alignment|failed)$/.exec(url.pathname);
   if (url.origin !== buildAudience || url.search || !route || !buildId.test(route[1])) return reply({ error: 'Not found' }, 404);
   const identity = await verifyIdentity(request);
   if (!identity) return reply({ error: 'GitHub Actions identity required' }, 403);
@@ -66,15 +67,17 @@ export async function serveCloudflareBuild(request: Request, env: Environment, v
   try {
     if (step === 'claim' && request.method === 'POST') {
       const job = await jobs.claim(id, commit, runId, attempt);
-      return job ? reply({ revision: job.revision, draft: JSON.parse(job.draft) }) : reply({ error: 'Build is no longer available' }, 409);
+      if (!job) return reply({ error: 'Build is no longer available' }, 409);
+      return reply(job.alignment_input ? { alignment: JSON.parse(job.alignment_input) } : { revision: job.revision, draft: JSON.parse(job.draft) });
     }
     const input = await jobs.input(id, commit, runId, attempt);
     if (!input) return reply({ error: 'Build identity changed' }, 409);
-    const draft: EditorialDraft = JSON.parse(input.draft);
-    const media = draft.stations.flatMap(station => station.media);
+    const alignment: AcousticRequest | null = input.alignment_input && JSON.parse(input.alignment_input);
+    const draft: EditorialDraft | null = alignment ? null : JSON.parse(input.draft);
     if (step.startsWith('media/') && request.method === 'GET') {
       const checksum = step.slice(6);
-      if (!sha256.test(checksum) || !media.some(asset => asset.sha256 === checksum)) return reply({ error: 'Media not in this build' }, 404);
+      const available = alignment ? checksum === alignment.audioSha256 : draft?.stations.some(station => station.media.some(asset => asset.sha256 === checksum));
+      if (!sha256.test(checksum) || !available) return reply({ error: 'Media not in this build' }, 404);
       const file = await createCloudflareMedia(db, storage, key).read(checksum);
       if (!file) return reply({ error: 'Media unavailable' }, 404);
       const headers = new Headers(file.headers);
@@ -87,8 +90,20 @@ export async function serveCloudflareBuild(request: Request, env: Environment, v
       await db.prepare('DELETE FROM editorial_build_upload WHERE build_id = ? AND run_attempt = ? RETURNING build_id').bind(id, attempt).first();
       return reply({ recorded: true });
     }
+    if (alignment) {
+      if (step !== 'alignment') return reply({ error: 'Unexpected alignment operation' }, 409);
+      const result = await boundedJSON<ReturnType<typeof reviewAcousticEvidence>>(request, maxAcousticResultBytes);
+      if (result?.referenceSha256 !== alignment.referenceSha256 || result.comparison?.audio?.sha256 !== alignment.audioSha256 ||
+          result.comparison?.language !== alignment.language || result.comparison?.status !== 'review-required' ||
+          acousticReference(result.comparison.reference)?.referenceSha256 !== alignment.referenceSha256) {
+        return reply({ error: 'Acoustic result identity mismatch' }, 422);
+      }
+      const finished = await jobs.finishAlignment(id, commit, runId, attempt, JSON.stringify(result));
+      return finished ? reply({ recorded: true }) : reply({ error: 'Build attempt was superseded' }, 409);
+    }
+    if (step === 'alignment' || !draft) return reply({ error: 'Unexpected build operation' }, 409);
     if (step === 'manifest') {
-      const manifest = await manifestBody(request);
+      const manifest = await boundedJSON<Record<string, Asset>>(request, maxManifest);
       const allowedAudio = new Set(baseAudio);
       for (const station of draft.stations) for (const item of station.media) {
         if (item.kind === 'audio') allowedAudio.add(`/audio/${item.language}/${item.sha256}/stop-${station.id}.mp3`);

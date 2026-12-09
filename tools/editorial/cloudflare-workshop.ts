@@ -6,6 +6,8 @@ import { createCloudflareMedia } from './cloudflare-media';
 import { cloudflarePublicationPlan, createCloudflarePublication, readPublicationCommand } from './cloudflare-publication';
 import { codeCommit, createCloudflareBuildJobs, createGitHubBuildDispatch } from './cloudflare-build-jobs';
 import { verifiesPrivateVersion, versionPreviewUrl } from './cloudflare-version-preview';
+import { acousticReference, acousticSelection, maxAcousticBytes, type AcousticRequest } from './acoustic-alignment';
+import type { EditorialDraft } from './releases';
 
 const workshopOrigin = 'https://dday-editorial-testv1.brandonbudia19.workers.dev';
 const visitorOrigin = 'https://dday-audioguide-testv1.brandonbudia19.workers.dev';
@@ -67,23 +69,52 @@ async function serve(request: Request, env: Env, context: Context) {
   const database = env.EDITORIAL_DRAFTS;
   const mediaStore = database && env.MEDIA_STORAGE_URL && env.MEDIA_STORAGE_KEY
     ? createCloudflareMedia(database, env.MEDIA_STORAGE_URL, env.MEDIA_STORAGE_KEY) : undefined;
+  const alignmentRoute = url.pathname === '/api/alignment';
   const publicationRoute = ['/api/studio', '/api/activate', '/api/prepare', '/api/preview'].includes(url.pathname);
-  const buildJobs = publicationRoute && database && env.TESTV1_PUBLICATION_TOKEN && env.TESTV1_PREVIEW_PROTECTED === 'true' &&
+  const buildJobs = (publicationRoute || alignmentRoute) && database && env.TESTV1_PUBLICATION_TOKEN && env.TESTV1_PREVIEW_PROTECTED === 'true' &&
       env.TESTV1_GITHUB_ACTIONS_TOKEN && codeCommit.test(env.TESTV1_WORKFLOW_COMMIT ?? '') ? createCloudflareBuildJobs(database) : undefined;
+  async function dispatchBuild(id: string) {
+    const waiting = await buildJobs?.dispatching(id);
+    if (!waiting) return true;
+    const dispatch = createGitHubBuildDispatch(env.TESTV1_GITHUB_ACTIONS_TOKEN!);
+    if (!await dispatch.verifyRepository().catch(() => false)) return false;
+    const run = await dispatch.start(waiting).catch(() => null);
+    if (run) await buildJobs?.dispatched(id, run);
+    return true;
+  }
+  if (alignmentRoute) {
+    const reject = (status: number, error: string) => Response.json({ error }, { status });
+    if (!buildJobs || !database || !mediaStore) return reject(503, 'Génération de la synchronisation indisponible.');
+    if (request.method !== 'POST' && request.method !== 'GET') return reject(405, 'Méthode refusée.');
+    const value = request.method === 'POST' ? await readPublicationCommand(request).catch(() => null) : Object.fromEntries(url.searchParams);
+    const selection = acousticSelection(value);
+    if (!selection) return reject(400, 'Station, langue ou empreinte audio invalide.');
+    const { revision, draft } = await readSharedDraft(database) as { revision: string | null; draft: EditorialDraft | null };
+    const station = draft?.stations.find(item => item.id === selection.stationId && !item.archived);
+    const media = station?.media.find(item => item.kind === 'audio' && item.language === selection.language && item.sha256 === selection.audioSha256);
+    if (!media || !revision) return reject(409, 'Enregistrez le MP3 proposé pour cette station et cette langue.');
+    if (request.method === 'GET') {
+      await buildJobs.failExpired();
+      const job = await buildJobs.latestAlignment(selection);
+      const input: AcousticRequest | null = job && JSON.parse(job.alignment_input);
+      return Response.json({ job: job && { id: job.id, status: job.status, runId: job.run_id,
+        reference: input?.reference, referenceSha256: input?.referenceSha256,
+        result: job.status === 'ready' && job.alignment_result ? JSON.parse(job.alignment_result) : null } });
+    }
+    if (media.bytes <= 0 || media.bytes > maxAcousticBytes) return reject(422, 'Limitez le MP3 à 12 Mio et trois minutes par demande.');
+    const reference = acousticReference(value?.reference);
+    if (!reference) return reject(422, 'Saisissez un passage par ligne, dans la limite de 3 600 octets et 900 mots.');
+    const job = await buildJobs.enqueueAlignment(revision, env.TESTV1_WORKFLOW_COMMIT!, { ...selection, ...reference, bytes: media.bytes });
+    if (!job) return reject(409, 'Un traitement est déjà en cours ou le brouillon a changé.');
+    if (!await dispatchBuild(job.id)) return reject(503, 'Impossible de confirmer le périmètre GitHub TESTv1 public.');
+    return Response.json({ id: job.id }, { status: 202 });
+  }
   if (buildJobs && url.pathname === '/api/prepare' && request.method === 'POST') {
     const body = await readPublicationCommand(request).catch(() => null);
     if (typeof body?.revision !== 'string') return Response.json({ error: 'Révision du brouillon requise.' }, { status: 400 });
-    const dispatch = createGitHubBuildDispatch(env.TESTV1_GITHUB_ACTIONS_TOKEN!);
     const queued = await buildJobs.enqueue(body.revision, env.TESTV1_WORKFLOW_COMMIT!);
     if (!queued) return Response.json({ error: 'Brouillon modifié ou compilation déjà en cours.' }, { status: 409 });
-    const waiting = await buildJobs.dispatching(queued.job.id);
-    if (waiting) {
-      if (!await dispatch.verifyRepository().catch(() => false)) {
-        return Response.json({ error: 'Impossible de confirmer le périmètre GitHub TESTv1 public.' }, { status: 503 });
-      }
-      const run = await dispatch.start(waiting).catch(() => null);
-      if (run) await buildJobs.dispatched(waiting.id, run);
-    }
+    if (!await dispatchBuild(queued.job.id)) return Response.json({ error: 'Impossible de confirmer le périmètre GitHub TESTv1 public.' }, { status: 503 });
     return Response.json({ id: queued.job.id }, { status: 202 });
   }
   const isStudio = url.pathname === '/api/studio';
@@ -124,7 +155,7 @@ async function serve(request: Request, env: Env, context: Context) {
     const deployment = shared && publication ? await publication.state(shared.revision).catch(() => undefined) : undefined;
     return reply(200, JSON.stringify({ enabled: !!database, cloudflareDraftScope, visitorUrl: visitorHomeUrl(env.VISITOR_HOME_URL),
       ...(shared && { ...shared, cloudflareSharedDrafts: true, cloudflareMedia: !!mediaStore, versions: [], active: null, unreadable: [],
-        canBuild: !!buildJobs, build: build ?? null, previewVersion: candidate?.public_version ?? null, canPreview: !!candidate,
+        canBuild: !!buildJobs, canAlign: !!(buildJobs && mediaStore), build: build ?? null, previewVersion: candidate?.public_version ?? null, canPreview: !!candidate,
         canActivate: false, ...deployment }) }),
       { 'Content-Type': 'application/json; charset=utf-8' });
   }

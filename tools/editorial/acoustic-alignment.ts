@@ -19,7 +19,7 @@ export function acousticSelection(value: Record<string, unknown> | null): Acoust
 export function acousticReference(value: unknown): Pick<AcousticRequest, 'reference' | 'referenceSha256'> | null {
   if (!Array.isArray(value) || !value.length || value.length > 100 || value.some(text => typeof text !== 'string' || !text.trim() || text.length > 500)) return null;
   const encoded = JSON.stringify(value);
-  if (Buffer.byteLength(encoded) > 4000 || value.reduce((size, text) => size + tokenizeTranscript(text).length, 0) > 900) return null;
+  if (Buffer.byteLength(encoded) > 3600 || value.reduce((size, text) => size + tokenizeTranscript(text).length, 0) > 900) return null;
   return { reference: value, referenceSha256: createHash('sha256').update(encoded).digest('hex') };
 }
 
