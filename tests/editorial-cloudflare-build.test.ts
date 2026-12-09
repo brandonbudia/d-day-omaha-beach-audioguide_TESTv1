@@ -4,6 +4,8 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { buildAudience, buildBranch, buildRepository, buildRepositoryId, buildWorkflow, createCloudflareBuildJobs, createGitHubBuildDispatch } from '../tools/editorial/cloudflare-build-jobs';
 import { createGitHubBuildIdentity } from '../tools/editorial/github-build-identity';
+import { serveCloudflareBuild } from '../tools/editorial/cloudflare-build-service';
+import { verifiesPrivateVersion, versionPreviewUrl } from '../tools/editorial/cloudflare-version-preview';
 
 const code = 'a'.repeat(40);
 const revision = 'b'.repeat(64);
@@ -86,4 +88,27 @@ test('a signed GitHub token is accepted only for the published TESTv1 workflow a
   for (const wrong of [{ aud: 'https://unrelated.example.test' }, { repository_id: '45' }, { ref: 'refs/heads/main' },
     { event_name: 'pull_request' }, { workflow_sha: 'f'.repeat(40) }, { exp: now - 1 }]) assert.equal(await verify(await signed(wrong)), null);
   assert.equal(await verify(await signed({}, true)), null);
+});
+
+test('a runner cannot read a private snapshot or submit assets without a verified GitHub identity', async () => {
+  const env = { EDITORIAL_DRAFTS: { prepare: () => assert.fail('an unauthenticated request must not reach D1') },
+    MEDIA_STORAGE_URL: 'https://testv1fixture.supabase.co', MEDIA_STORAGE_KEY: 'test-storage-key',
+    TESTV1_PUBLICATION_TOKEN: 'test-publish-key', TESTV1_PREVIEW_PROTECTED: 'true' };
+  for (const step of ['claim', 'media/' + 'a'.repeat(64), 'manifest', 'assets', 'complete']) {
+    const url = `${buildAudience}/builds/${version}/${step}`;
+    assert.equal((await serveCloudflareBuild(new Request(url, { method: step.startsWith('media/') ? 'GET' : 'POST' }), env, '')).status, 403);
+  }
+});
+
+test('a candidate preview requires the TESTv1 Cloudflare Access challenge without following redirects', async () => {
+  const url = versionPreviewUrl(version);
+  assert.equal(url, 'https://00000000-dday-audioguide-testv1.brandonbudia19.workers.dev/');
+  const redirectsTo = (location: string) => async (input: RequestInfo | URL, init?: RequestInit) => {
+    assert.equal(String(input), url);
+    assert.equal(init?.redirect, 'manual');
+    return new Response(null, { status: 302, headers: { Location: location } });
+  };
+  assert(await verifiesPrivateVersion(version, redirectsTo('https://soft-frost-d63d.cloudflareaccess.com/cdn-cgi/access/login/testv1')));
+  assert.equal(await verifiesPrivateVersion(version, redirectsTo('https://elsewhere.test/cdn-cgi/access/login/testv1')), false);
+  assert.equal(await verifiesPrivateVersion(version, async () => new Response(null, { status: 200 })), false);
 });

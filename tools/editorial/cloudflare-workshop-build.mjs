@@ -14,9 +14,16 @@ const types = { 'index.html': 'text/html', 'editor.css': 'text/css', 'editor.mjs
 const assets = await Promise.all(Object.entries(types).map(async ([name, type]) => [
   '/' + name, { type, text: await readFile(join(source, name), 'utf8') },
 ]));
+const visitor = await build({ entryPoints: [join(source, 'cloudflare-visitor.ts')], bundle: true, minify: true,
+  format: 'esm', target: 'es2022', write: false });
 const contents = `
+  import { WorkerEntrypoint } from 'cloudflare:workers';
   import workshop from './cloudflare-workshop.ts';
+  import { serveCloudflareBuild } from './cloudflare-build-service.ts';
   const assets = new Map(${JSON.stringify(assets)});
+  export class EditorialBuilds extends WorkerEntrypoint {
+    fetch(request) { return serveCloudflareBuild(request, this.env, ${JSON.stringify(visitor.outputFiles[0].text)}); }
+  }
   export default {
     fetch(request, env, context) {
       return workshop.fetch(request, { ...env, ASSETS: { async fetch(assetRequest) {
@@ -29,7 +36,7 @@ const contents = `
   };
 `;
 await build({ stdin: { contents, resolveDir: source }, outfile: join(output, 'worker.mjs'),
-  bundle: true, platform: 'node', format: 'esm', target: 'es2022', minify: true });
+  bundle: true, platform: 'node', format: 'esm', target: 'es2022', minify: true, external: ['cloudflare:workers'] });
 const config = {
   name: 'dday-editorial-testv1', main: 'worker.mjs', compatibility_date: '2026-12-07', compatibility_flags: ['nodejs_compat'],
   workers_dev: true, preview_urls: false, observability: { enabled: false },
@@ -37,6 +44,8 @@ const config = {
     ...(process.env.DDAY_EDITORIAL_VISITOR_HOME_URL && { VISITOR_HOME_URL: process.env.DDAY_EDITORIAL_VISITOR_HOME_URL }),
     ...(process.env.DDAY_EDITORIAL_MEDIA_STORAGE_URL && { MEDIA_STORAGE_URL: process.env.DDAY_EDITORIAL_MEDIA_STORAGE_URL }),
     ...(process.env.DDAY_TESTV1_PUBLICATION_PLAN && { TESTV1_PUBLICATION_PLAN: process.env.DDAY_TESTV1_PUBLICATION_PLAN }),
+    ...(process.env.DDAY_TESTV1_WORKFLOW_COMMIT && { TESTV1_WORKFLOW_COMMIT: process.env.DDAY_TESTV1_WORKFLOW_COMMIT }),
+    ...(process.env.DDAY_TESTV1_PREVIEW_PROTECTED === 'true' && { TESTV1_PREVIEW_PROTECTED: 'true' }),
   },
   ...(process.env.DDAY_EDITORIAL_D1_ID && { d1_databases: [{ binding: 'EDITORIAL_DRAFTS', database_name: 'dday-editorial-testv1-drafts', database_id: process.env.DDAY_EDITORIAL_D1_ID }] }),
 };

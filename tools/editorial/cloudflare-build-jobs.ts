@@ -9,7 +9,7 @@ export const buildId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 export const codeCommit = /^[a-f0-9]{40}$/;
 const draftRevision = /^[a-f0-9]{64}$/;
 const pending = "('queued', 'dispatching', 'running')";
-const columns = 'id, revision, code_sha, status, run_id, run_attempt, public_version, created_at, updated_at';
+const columns = 'id, revision, code_sha, status, run_id, run_attempt, public_version, baseline_version, created_at, updated_at';
 const dispatchLease = 90_000;
 const buildLease = 30 * 60_000;
 
@@ -21,6 +21,7 @@ export type EditorialBuild = {
   run_id: number | null;
   run_attempt: number | null;
   public_version: string | null;
+  baseline_version: string | null;
   created_at: number;
   updated_at: number;
 };
@@ -28,6 +29,8 @@ export type EditorialBuild = {
 export function createCloudflareBuildJobs(database: DraftDatabase, now = Date.now) {
   const load = (id: string) => database.prepare(`SELECT ${columns} FROM editorial_build WHERE id = ?`).bind(id).first<EditorialBuild>();
   const latest = () => database.prepare(`SELECT ${columns} FROM editorial_build ORDER BY created_at DESC, rowid DESC LIMIT 1`).first<EditorialBuild>();
+  const latestReady = () => database.prepare(`SELECT ${columns} FROM editorial_build WHERE status = 'ready' AND baseline_version IS NOT NULL
+    ORDER BY created_at DESC, rowid DESC LIMIT 1`).first<EditorialBuild>();
   const active = () => database.prepare(`SELECT ${columns} FROM editorial_build WHERE slot = 1 AND status IN ${pending}`).first<EditorialBuild>();
 
   function failExpired() {
@@ -39,7 +42,7 @@ export function createCloudflareBuildJobs(database: DraftDatabase, now = Date.no
   }
 
   return {
-    load, latest, active, failExpired,
+    load, latest, latestReady, active, failExpired,
     async enqueue(revision: string, commit: string) {
       if (!draftRevision.test(revision) || !codeCommit.test(commit)) return null;
       await failExpired();
@@ -73,11 +76,11 @@ export function createCloudflareBuildJobs(database: DraftDatabase, now = Date.no
       return database.prepare(`SELECT draft FROM editorial_build WHERE id = ? AND status = 'running'
         AND code_sha = ? AND run_id = ? AND run_attempt = ?`).bind(id, sha, runId, attempt).first<{ draft: string }>();
     },
-    async finish(id: string, sha: string, runId: number, attempt: number, version: string | null) {
-      if (version !== null && !buildId.test(version)) return null;
-      return database.prepare(`UPDATE editorial_build SET status = ?, public_version = NULLIF(?, ''), updated_at = ?
+    async finish(id: string, sha: string, runId: number, attempt: number, version: string | null, baseline?: string) {
+      if (version !== null && (!buildId.test(version) || (baseline !== undefined && (!buildId.test(baseline) || version === baseline)))) return null;
+      return database.prepare(`UPDATE editorial_build SET status = ?, public_version = NULLIF(?, ''), baseline_version = NULLIF(?, ''), updated_at = ?
         WHERE id = ? AND status = 'running' AND code_sha = ? AND run_id = ? AND run_attempt = ?
-        RETURNING ${columns}`).bind(version ? 'ready' : 'failed', version ?? '', now(), id, sha, runId, attempt).first<EditorialBuild>();
+        RETURNING ${columns}`).bind(version ? 'ready' : 'failed', version ?? '', baseline ?? '', now(), id, sha, runId, attempt).first<EditorialBuild>();
     },
   };
 }

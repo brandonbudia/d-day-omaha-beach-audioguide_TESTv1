@@ -461,6 +461,20 @@ function publishedBefore(id) {
 function displayPublicationJob() {
   clearTimeout(publicationTimer);
   const area = $('publication-job');
+  if (studio.canBuild) {
+    const build = studio.build;
+    area.hidden = !build;
+    $('cancel-publication').hidden = true;
+    if (!build) return false;
+    const labels = { queued: 'Demande enregistrée', dispatching: 'GitHub Actions attend le runner', running: 'Compilation en cours',
+      ready: 'Candidat prêt pour l’aperçu privé', failed: 'Compilation interrompue. Vous pouvez relancer la demande.' };
+    area.textContent = labels[build.status] + (build.run_id ? ` · exécution ${build.run_id}` : '');
+    const pending = ['queued', 'dispatching', 'running'].includes(build.status);
+    if (pending) publicationTimer = setTimeout(() => {
+      refreshVersions($('version-list').value).catch((error) => { publishStatus(error.message, true); displayPublicationJob(); });
+    }, 5000);
+    return pending;
+  }
   const latest = studio.publication?.jobs.at(-1);
   area.hidden = !latest;
   $('cancel-publication').hidden = !(studio.canActivate && latest && ['queued', 'building', 'verifying'].includes(latest.status));
@@ -482,9 +496,10 @@ function renderPublication() {
   $('reload-draft').disabled = busy;
   $('persist-draft').disabled = busy || conflict;
   $('validate-draft').disabled = busy || !studio.revision || localChanges || conflict;
-  $('prepare-release').disabled = $('validate-draft').disabled;
+  $('prepare-release').disabled = $('validate-draft').disabled || (studio.canBuild && pendingPublication);
   $('version-list').disabled = busy || !$('version-list').options.length;
   $('preview-release').disabled = $('version-list').disabled || studio.canPreview === false || !studio.versions.some(({ id }) => id === selectedVersion);
+  if (studio.canBuild && studio.previewVersion !== selectedVersion) $('preview-release').disabled = true;
   const active = studio.publication?.active?.releaseId ?? studio.active;
   $('activate-release').disabled = $('version-list').disabled || !studio.canActivate || pendingPublication || selectedVersion === active;
   $('cancel-publication').disabled = busy;
@@ -522,6 +537,10 @@ async function refreshVersions(preferred) {
   studio.publication = remote.publication;
   studio.cloudflarePublication = remote.cloudflarePublication;
   studio.canActivate = remote.canActivate;
+  studio.build = remote.build;
+  studio.canPreview = remote.canPreview;
+  studio.previewVersion = remote.previewVersion;
+  if (studio.canBuild) $('version-tools').hidden = !remote.cloudflarePublication;
   displayVersions(preferred);
 }
 
@@ -638,6 +657,12 @@ $('validate-draft').addEventListener('click', () => publicationAction(async () =
   publishStatus(errors.length ? 'Des corrections sont nécessaires.' : 'Vérifications du brouillon terminées.', errors.length > 0);
 }));
 $('prepare-release').addEventListener('click', () => publicationAction(async () => {
+  if (studio.canBuild) {
+    await api('prepare', 'POST', { revision: studio.revision });
+    await refreshVersions();
+    publishStatus('Demande de compilation enregistrée.');
+    return;
+  }
   publishStatus('Création et vérification de l’aperçu…');
   const { id } = await api('prepare', 'POST', { revision: studio.revision });
   await refreshVersions(id);
@@ -718,9 +743,14 @@ try {
         $('version-heading').textContent = 'Aperçu et publication';
       }
       if (workspace.cloudflareSharedDrafts) {
-        $('publication-label').textContent = workspace.cloudflarePublication ? 'Brouillon et versions TESTv1' : 'Brouillon partagé TESTv1';
+        $('publication-label').textContent = workspace.canBuild || workspace.cloudflarePublication ? 'Brouillon et versions TESTv1' : 'Brouillon partagé TESTv1';
         $('draft-state').textContent = 'Brouillon partagé';
-        $('release-preparation').hidden = true;
+        $('release-preparation').hidden = !workspace.canBuild;
+        $('validate-draft').hidden = !!workspace.canBuild;
+        if (workspace.canBuild) {
+          $('prepare-release').textContent = 'Compiler un candidat';
+          $('version-heading').textContent = 'Aperçu privé et publication TESTv1';
+        }
         $('version-tools').hidden = !workspace.cloudflarePublication;
       }
       displayVersions(workspace.active);

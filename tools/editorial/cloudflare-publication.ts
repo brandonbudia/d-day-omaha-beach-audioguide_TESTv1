@@ -17,7 +17,7 @@ export function cloudflarePublicationPlan(value: string): Plan {
   return { baseline, candidate, revision };
 }
 
-async function activationBody(request: Request) {
+export async function readPublicationCommand(request: Request) {
   const capacity = 4096;
   if (Number(request.headers.get('Content-Length')) > capacity) return null;
   const reader = request.body?.getReader();
@@ -78,7 +78,7 @@ export function createCloudflarePublication(database: DraftDatabase, plan: Plan,
     async activate(request: Request) {
       let data: { id?: string; active?: string; generation?: string };
       try {
-        data = await activationBody(request);
+        data = await readPublicationCommand(request);
         if (!data || typeof data !== 'object') throw new Error('Invalid body');
       } catch { return Response.json({ error: 'Demande de bascule invalide.' }, { status: 400 }); }
       const id = data?.id;

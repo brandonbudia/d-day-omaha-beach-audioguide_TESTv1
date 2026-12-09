@@ -3,7 +3,9 @@ import { editorialCatalog } from './catalogue';
 import { editorialLanguageResponse } from './language-api';
 import { readSharedDraft, writeSharedDraft, type DraftDatabase } from './d1-draft';
 import { createCloudflareMedia } from './cloudflare-media';
-import { cloudflarePublicationPlan, createCloudflarePublication } from './cloudflare-publication';
+import { cloudflarePublicationPlan, createCloudflarePublication, readPublicationCommand } from './cloudflare-publication';
+import { codeCommit, createCloudflareBuildJobs, createGitHubBuildDispatch } from './cloudflare-build-jobs';
+import { verifiesPrivateVersion, versionPreviewUrl } from './cloudflare-version-preview';
 
 const workshopOrigin = 'https://dday-editorial-testv1.brandonbudia19.workers.dev';
 const visitorOrigin = 'https://dday-audioguide-testv1.brandonbudia19.workers.dev';
@@ -22,6 +24,9 @@ type Env = {
   MEDIA_STORAGE_KEY?: string;
   TESTV1_PUBLICATION_PLAN?: string;
   TESTV1_PUBLICATION_TOKEN?: string;
+  TESTV1_WORKFLOW_COMMIT?: string;
+  TESTV1_GITHUB_ACTIONS_TOKEN?: string;
+  TESTV1_PREVIEW_PROTECTED?: string;
 };
 
 export function visitorHomeUrl(value = visitorOrigin) {
@@ -62,9 +67,37 @@ async function serve(request: Request, env: Env, context: Context) {
   const database = env.EDITORIAL_DRAFTS;
   const mediaStore = database && env.MEDIA_STORAGE_URL && env.MEDIA_STORAGE_KEY
     ? createCloudflareMedia(database, env.MEDIA_STORAGE_URL, env.MEDIA_STORAGE_KEY) : undefined;
-  const publicationRoute = url.pathname === '/api/studio' || url.pathname === '/api/activate';
-  const publication = publicationRoute && database && env.TESTV1_PUBLICATION_PLAN && env.TESTV1_PUBLICATION_TOKEN
-    ? createCloudflarePublication(database, cloudflarePublicationPlan(env.TESTV1_PUBLICATION_PLAN), env.TESTV1_PUBLICATION_TOKEN) : undefined;
+  const publicationRoute = ['/api/studio', '/api/activate', '/api/prepare', '/api/preview'].includes(url.pathname);
+  const buildJobs = publicationRoute && database && env.TESTV1_PUBLICATION_TOKEN && env.TESTV1_PREVIEW_PROTECTED === 'true' &&
+      env.TESTV1_GITHUB_ACTIONS_TOKEN && codeCommit.test(env.TESTV1_WORKFLOW_COMMIT ?? '') ? createCloudflareBuildJobs(database) : undefined;
+  if (buildJobs && url.pathname === '/api/prepare' && request.method === 'POST') {
+    const body = await readPublicationCommand(request).catch(() => null);
+    if (typeof body?.revision !== 'string') return Response.json({ error: 'Révision du brouillon requise.' }, { status: 400 });
+    const dispatch = createGitHubBuildDispatch(env.TESTV1_GITHUB_ACTIONS_TOKEN!);
+    const queued = await buildJobs.enqueue(body.revision, env.TESTV1_WORKFLOW_COMMIT!);
+    if (!queued) return Response.json({ error: 'Brouillon modifié ou compilation déjà en cours.' }, { status: 409 });
+    const waiting = await buildJobs.dispatching(queued.job.id);
+    if (waiting) {
+      if (!await dispatch.verifyRepository().catch(() => false)) {
+        return Response.json({ error: 'Impossible de confirmer le périmètre GitHub TESTv1 public.' }, { status: 503 });
+      }
+      const run = await dispatch.start(waiting).catch(() => null);
+      if (run) await buildJobs.dispatched(waiting.id, run);
+    }
+    return Response.json({ id: queued.job.id }, { status: 202 });
+  }
+  const candidate = buildJobs && await buildJobs.latestReady();
+  if (buildJobs && url.pathname === '/api/preview' && request.method === 'POST') {
+    const body = await readPublicationCommand(request).catch(() => null);
+    if (!candidate?.public_version || body?.id !== candidate.public_version) return Response.json({ error: 'Aperçu introuvable.' }, { status: 404 });
+    if (!await verifiesPrivateVersion(candidate.public_version).catch(() => false)) return Response.json({ error: 'Protection de l’aperçu à vérifier.' }, { status: 503 });
+    return Response.json({ url: versionPreviewUrl(candidate.public_version) });
+  }
+  const plan = candidate?.public_version && candidate.baseline_version
+    ? { baseline: candidate.baseline_version, candidate: candidate.public_version, revision: candidate.revision }
+    : publicationRoute && env.TESTV1_PUBLICATION_PLAN ? cloudflarePublicationPlan(env.TESTV1_PUBLICATION_PLAN) : undefined;
+  const publication = database && plan && env.TESTV1_PUBLICATION_TOKEN
+    ? createCloudflarePublication(database, plan, env.TESTV1_PUBLICATION_TOKEN) : undefined;
   if (url.pathname === '/api/draft' && request.method === 'PUT' && database) return writeSharedDraft(database, request);
   if (publication && url.pathname === '/api/activate' && request.method === 'POST') return publication.activate(request);
   if (mediaStore && url.pathname === '/api/media' && request.method === 'POST') return mediaStore.upload(request, url.searchParams.get('kind'));
@@ -85,8 +118,11 @@ async function serve(request: Request, env: Env, context: Context) {
     const cloudflareDraftScope = createHash('sha256').update(subject).digest('hex');
     const shared = database && !head ? await readSharedDraft(database) : undefined;
     const deployment = shared && publication ? await publication.state(shared.revision).catch(() => undefined) : undefined;
+    if (buildJobs) await buildJobs.failExpired();
+    const build = buildJobs && await buildJobs.latest();
     return reply(200, JSON.stringify({ enabled: !!database, cloudflareDraftScope, visitorUrl: visitorHomeUrl(env.VISITOR_HOME_URL),
-      ...(shared && { ...shared, cloudflareSharedDrafts: true, cloudflareMedia: !!mediaStore, versions: [], active: null, unreadable: [], canPreview: false,
+      ...(shared && { ...shared, cloudflareSharedDrafts: true, cloudflareMedia: !!mediaStore, versions: [], active: null, unreadable: [],
+        canBuild: !!buildJobs, build: build ?? null, previewVersion: candidate?.public_version ?? null, canPreview: !!candidate,
         canActivate: false, ...deployment }) }),
       { 'Content-Type': 'application/json; charset=utf-8' });
   }

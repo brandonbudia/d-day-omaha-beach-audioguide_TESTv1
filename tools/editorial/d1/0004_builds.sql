@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS editorial_build (
   run_id INTEGER,
   run_attempt INTEGER,
   public_version TEXT CHECK (public_version IS NULL OR length(public_version) = 36),
+  baseline_version TEXT CHECK (baseline_version IS NULL OR length(baseline_version) = 36),
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
