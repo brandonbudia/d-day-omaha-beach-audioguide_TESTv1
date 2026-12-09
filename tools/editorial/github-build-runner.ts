@@ -38,9 +38,15 @@ async function broker(step: string, value?: object | FormData) {
   if (value && !(value instanceof FormData)) headers.set('Content-Type', 'application/json');
   const response = await fetch(`${buildAudience}/builds/${id}/${step}`, { method: value ? 'POST' : 'GET', headers,
     body: value instanceof FormData ? value : value ? JSON.stringify(value) : undefined, redirect: 'error', signal: AbortSignal.timeout(90_000) });
-  if (!response.ok) throw new Error(`Build service returned HTTP ${response.status}`);
+  if (!response.ok) {
+    const failure = await response.json().catch(() => null) as { code?: unknown } | null;
+    const code = typeof failure?.code === 'string' && /^(?:asset-upload-incomplete|public-baseline|private-preview|build-service|cloudflare-http-[1-5]\d\d)$/.test(failure.code)
+      ? `, ${failure.code}` : '';
+    throw new BuildServiceResponseError(`HTTP ${response.status}${code}`);
+  }
   return response;
 }
+class BuildServiceResponseError extends Error {}
 
 let phase = 'claim';
 try {
@@ -103,8 +109,9 @@ try {
   const { version } = await (await broker('complete', {})).json() as { version: string };
   if (!buildId.test(version)) throw new Error('No candidate version');
   console.log('TESTv1 candidate compiled and uploaded.');
-} catch {
+} catch (error) {
   if (phase !== 'claim') await broker('failed', {}).catch(() => undefined);
-  console.error(`TESTv1 candidate build stopped during ${phase}.`);
+  const reason = error instanceof BuildServiceResponseError ? ` (${error.message})` : '';
+  console.error(`TESTv1 candidate build stopped during ${phase}${reason}.`);
   process.exitCode = 1;
 }

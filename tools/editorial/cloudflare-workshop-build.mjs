@@ -38,7 +38,8 @@ const contents = `
 await build({ stdin: { contents, resolveDir: source }, outfile: join(output, 'worker.mjs'),
   bundle: true, platform: 'node', format: 'esm', target: 'es2022', minify: true, external: ['cloudflare:workers'] });
 const config = {
-  name: 'dday-editorial-testv1', main: 'worker.mjs', compatibility_date: '2026-12-07', compatibility_flags: ['nodejs_compat'],
+  name: 'dday-editorial-testv1', main: 'worker.mjs', compatibility_date: '2026-12-07',
+  compatibility_flags: ['nodejs_compat', 'global_fetch_strictly_public'],
   workers_dev: true, preview_urls: false, observability: { enabled: false },
   vars: {
     ...(process.env.DDAY_EDITORIAL_VISITOR_HOME_URL && { VISITOR_HOME_URL: process.env.DDAY_EDITORIAL_VISITOR_HOME_URL }),

@@ -173,7 +173,7 @@ const metadata = {
   annotations: { 'workers/message': stageBaseline ? 'TESTv1 · plages HTTP sur les pistes existantes'
     : stage ? `TESTv1 · station 23 · brouillon ${candidateRevision.slice(0, 12)}` : 'TESTv1 · raccordement atelier et connexion' },
   ...(workshop
-    ? { main_module: 'worker.mjs', compatibility_flags: ['nodejs_compat'],
+    ? { main_module: 'worker.mjs', compatibility_flags: ['nodejs_compat', 'global_fetch_strictly_public'],
       bindings: [
         ...(config.vars?.VISITOR_HOME_URL === undefined ? [] : [{ name: 'VISITOR_HOME_URL', type: 'plain_text', text: visitorHomeUrl(config.vars.VISITOR_HOME_URL) }]),
         ...(config.vars?.MEDIA_STORAGE_URL === undefined ? [] : [{ name: 'MEDIA_STORAGE_URL', type: 'plain_text', text: privateStorageOrigin(config.vars.MEDIA_STORAGE_URL) }]),
@@ -198,7 +198,8 @@ else {
   upload.set('visitor.mjs', new Blob([module.outputFiles[0].text], { type: 'application/javascript+module' }), 'visitor.mjs');
 }
 if (stage) {
-  console.log(JSON.stringify({ audioRouting: metadata.assets?.config.run_worker_first,
+  if (!('assets' in metadata) || !metadata.assets) throw new Error('Les ressources de la version TESTv1 sont absentes.');
+  console.log(JSON.stringify({ audioRouting: metadata.assets.config.run_worker_first,
     audioResources: Object.keys(visitorAssets!.lengths).length }));
   const { result } = await call<{ id: string }>(`${script}/versions`, 'POST', 'Création de la version de recette', upload);
   if (!versionId.test(result.id) || result.id === expectedActive) throw new Error('Identifiant de version de recette inattendu.');

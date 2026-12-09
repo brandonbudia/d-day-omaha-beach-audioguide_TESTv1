@@ -20,6 +20,9 @@ type Environment = { EDITORIAL_DRAFTS?: DraftDatabase; MEDIA_STORAGE_URL?: strin
   TESTV1_PUBLICATION_TOKEN?: string; TESTV1_PREVIEW_PROTECTED?: string };
 
 const reply = (value: object, status = 200) => Response.json(value, { status, headers: { 'Cache-Control': 'private, no-store' } });
+class CloudflareBuildRequestError extends Error {
+  constructor(readonly status: number) { super('Cloudflare did not confirm the build operation'); }
+}
 
 async function manifestBody(request: Request) {
   if (Number(request.headers.get('Content-Length')) > maxManifest) throw new Error('Manifest too large');
@@ -43,9 +46,9 @@ async function cloudflare<T>(path: string, token: string, options: RequestInit) 
   const headers = new Headers(options.headers);
   headers.set('Authorization', 'Bearer ' + token);
   const response = await fetch(provider + path, { ...options, headers, redirect: 'manual', signal: AbortSignal.timeout(45_000) });
-  if (!response.ok) throw new Error('Cloudflare asset service unavailable');
+  if (!response.ok) throw new CloudflareBuildRequestError(response.status);
   const value = await response.json() as { success?: boolean; result: T };
-  if (!value.success) throw new Error('Cloudflare did not confirm asset operation');
+  if (!value.success) throw new CloudflareBuildRequestError(response.status);
   return value.result;
 }
 
@@ -120,13 +123,15 @@ export async function serveCloudflareBuild(request: Request, env: Environment, v
         WHERE build_id = ? AND run_attempt = ? RETURNING build_id`).bind(result.jwt, id, attempt).first();
       return reply({ complete: !!result?.jwt });
     }
-    if (step !== 'complete' || !upload.completion_token) return reply({ error: 'Asset upload incomplete' }, 409);
+    if (step !== 'complete' || !upload.completion_token) return reply({ error: 'Asset upload incomplete', code: 'asset-upload-incomplete' }, 409);
     const active = await cloudflare<{ deployments: { versions: { version_id: string; percentage: number }[] }[] }>(visitorScript + '/deployments', publisher, { method: 'GET' });
     const deployed = active.deployments[0]?.versions;
     if (deployed?.length !== 1 || deployed[0].percentage !== 100 || !buildId.test(deployed[0].version_id)) {
-      return reply({ error: 'One public baseline is required' }, 409);
+      return reply({ error: 'One public baseline is required', code: 'public-baseline' }, 409);
     }
-    if (!await verifiesPrivateVersion(deployed[0].version_id).catch(() => false)) return reply({ error: 'Private version URLs are not available' }, 503);
+    if (!await verifiesPrivateVersion(deployed[0].version_id).catch(() => false)) {
+      return reply({ error: 'Private version URLs are not available', code: 'private-preview' }, 503);
+    }
     const form = new FormData();
     form.set('metadata', JSON.stringify({ main_module: 'visitor.mjs', compatibility_date: '2026-12-07',
       annotations: { 'workers/message': `TESTv1 · GitHub Actions ${runId}` }, bindings: [{ name: 'ASSETS', type: 'assets' },
@@ -137,5 +142,8 @@ export async function serveCloudflareBuild(request: Request, env: Environment, v
     const job = await jobs.finish(id, commit, runId, attempt, version.id, deployed[0].version_id);
     await db.prepare('DELETE FROM editorial_build_upload WHERE build_id = ? AND run_attempt = ? RETURNING build_id').bind(id, attempt).first();
     return job ? reply({ version: job.public_version }) : reply({ error: 'Build attempt was superseded' }, 409);
-  } catch { return reply({ error: 'Build operation could not be completed' }, 503); }
+  } catch (error) {
+    const code = error instanceof CloudflareBuildRequestError ? `cloudflare-http-${error.status}` : 'build-service';
+    return reply({ error: 'Build operation could not be completed', code }, 503);
+  }
 }
