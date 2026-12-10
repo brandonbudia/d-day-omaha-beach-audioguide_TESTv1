@@ -82,12 +82,17 @@ export function createCloudflareBuildJobs(database: DraftDatabase, now = Date.no
         WHERE id = ? AND status IN ('dispatching', 'running') AND (run_id IS NULL OR run_id = ?)
         RETURNING ${columns}`).bind(runId, now(), id, runId).first<EditorialBuild>();
     },
+    canRetryClaim(id: string, sha: string, runId: number) {
+      return database.prepare(`SELECT id FROM editorial_build WHERE id = ? AND code_sha = ?
+        AND status = 'dispatching' AND (run_id IS NULL OR run_id = ?) AND updated_at >= ?`)
+        .bind(id, sha, runId, now() - dispatchLease).first<{ id: string }>();
+    },
     claim(id: string, sha: string, runId: number, attempt: number) {
       const time = now();
-      return database.prepare(`UPDATE editorial_build SET status = 'running', run_id = ?, run_attempt = ?, updated_at = ?
-        WHERE id = ? AND code_sha = ? AND (run_id IS NULL OR run_id = ?) AND
+      return database.prepare(`UPDATE editorial_build SET status = 'running', run_attempt = ?, updated_at = ?
+        WHERE id = ? AND code_sha = ? AND run_id = ? AND updated_at >= ? AND
         (status = 'dispatching' OR (status = 'running' AND run_attempt <= ?))
-        RETURNING ${columns}, draft, alignment_input`).bind(runId, attempt, time, id, sha, runId, attempt)
+        RETURNING ${columns}, draft, alignment_input`).bind(attempt, time, id, sha, runId, time - buildLease, attempt)
         .first<EditorialBuild & { draft: string; alignment_input: string | null }>();
     },
     async input(id: string, sha: string, runId: number, attempt: number) {

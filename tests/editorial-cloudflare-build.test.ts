@@ -32,28 +32,45 @@ test('editorial build preserves its draft snapshot, is claimed by one run and ca
   assert.equal((await builds.enqueue(revision, code))?.job.id, id);
   assert.equal(await builds.claim(id, code, 11, 1), null);
   assert.equal((await builds.dispatching(id))?.status, 'dispatching');
+  assert.equal((await builds.canRetryClaim(id, code, 11))?.id, id);
   sqlite.prepare('UPDATE editorial_draft SET revision=?, draft=? WHERE slot=1').run('c'.repeat(64), '{"title":"Modified"}');
+  assert.equal(await builds.claim(id, code, 11, 1), null, 'the dispatch response must register the run before the snapshot is readable');
+  assert.equal((await builds.load(id))?.status, 'dispatching');
+  assert.equal((await builds.dispatched(id, 11))?.run_id, 11);
+  assert.equal((await builds.canRetryClaim(id, code, 11))?.id, id, 'registration may finish between claim and retry checks');
   assert.equal(await builds.claim(id, 'f'.repeat(40), 11, 1), null);
+  assert.equal(await builds.claim(id, code, 12, 1), null);
   assert.equal((await builds.claim(id, code, 11, 1))?.draft, '{"title":"Original"}');
+  assert.equal(await builds.canRetryClaim(id, code, 11), null);
   assert.equal(await builds.claim(id, code, 12, 1), null);
   assert.equal((await builds.dispatched(id, 11))?.status, 'running');
   assert.equal((await builds.claim(id, code, 11, 2))?.run_attempt, 2);
   assert.equal(await builds.input(id, code, 11, 1), null);
   assert.equal(await builds.finish(id, code, 11, 1, version), null);
   assert.equal((await builds.finish(id, code, 11, 2, version))?.status, 'ready');
+  assert.equal(await builds.claim(id, code, 11, 3), null);
   const stalled = await builds.enqueue('c'.repeat(64), code);
   assert(stalled?.created);
   time += 91_000;
   assert.equal((await builds.failExpired())?.id, stalled.job.id);
   assert.equal((await builds.latest())?.status, 'failed');
 
+  const delayed = await builds.enqueue('c'.repeat(64), code);
+  assert(delayed?.created);
+  await builds.dispatching(delayed.job.id);
+  await builds.dispatched(delayed.job.id, 43);
+  time += 30 * 60_000 + 1;
+  assert.equal(await builds.claim(delayed.job.id, code, 43, 1), null, 'a run must start within the existing lease even if the studio was closed');
+
   const alignmentInput = { stationId: '23', language: 'fr' as const, audioSha256: '1'.repeat(64),
     reference: ['Bonjour, musée.'], referenceSha256: '2'.repeat(64), bytes: 42 };
   const alignment = await builds.enqueueAlignment('c'.repeat(64), code, alignmentInput);
   assert(alignment);
   assert.equal(await builds.enqueue('c'.repeat(64), code), null);
-  assert.equal((await builds.latest())?.id, stalled.job.id);
+  assert.equal((await builds.latest())?.id, delayed.job.id);
   await builds.dispatching(alignment.id);
+  assert.equal(await builds.claim(alignment.id, code, 44, 1), null);
+  await builds.dispatched(alignment.id, 44);
   const claimed = await builds.claim(alignment.id, code, 44, 1);
   assert.equal(claimed?.draft, '{}');
   assert.deepEqual(JSON.parse(claimed?.alignment_input ?? 'null'), alignmentInput);

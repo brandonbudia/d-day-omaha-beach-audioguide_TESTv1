@@ -74,13 +74,13 @@ async function serve(request: Request, env: Env, context: Context) {
   const buildJobs = (publicationRoute || alignmentRoute) && database && env.TESTV1_PUBLICATION_TOKEN && env.TESTV1_PREVIEW_PROTECTED === 'true' &&
       env.TESTV1_GITHUB_ACTIONS_TOKEN && codeCommit.test(env.TESTV1_WORKFLOW_COMMIT ?? '') ? createCloudflareBuildJobs(database) : undefined;
   async function dispatchBuild(id: string) {
-    const waiting = await buildJobs?.dispatching(id);
-    if (!waiting) return true;
+    if (!buildJobs) return false;
+    const waiting = await buildJobs.dispatching(id);
+    if (!waiting) return Boolean((await buildJobs.load(id))?.run_id);
     const dispatch = createGitHubBuildDispatch(env.TESTV1_GITHUB_ACTIONS_TOKEN!);
     if (!await dispatch.verifyRepository().catch(() => false)) return false;
     const run = await dispatch.start(waiting).catch(() => null);
-    if (run) await buildJobs?.dispatched(id, run);
-    return true;
+    return Boolean(run && await buildJobs.dispatched(id, run));
   }
   if (alignmentRoute) {
     const reject = (status: number, error: string) => Response.json({ error }, { status });
@@ -106,7 +106,7 @@ async function serve(request: Request, env: Env, context: Context) {
     if (!reference) return reject(422, 'Saisissez un passage par ligne, dans la limite de 3 600 octets et 900 mots.');
     const job = await buildJobs.enqueueAlignment(revision, env.TESTV1_WORKFLOW_COMMIT!, { ...selection, ...reference, bytes: media.bytes });
     if (!job) return reject(409, 'Un traitement est déjà en cours ou le brouillon a changé.');
-    if (!await dispatchBuild(job.id)) return reject(503, 'Impossible de confirmer le périmètre GitHub TESTv1 public.');
+    if (!await dispatchBuild(job.id)) return reject(503, 'Le déclenchement GitHub Actions n’a pas pu être confirmé.');
     return Response.json({ id: job.id }, { status: 202 });
   }
   if (buildJobs && url.pathname === '/api/prepare' && request.method === 'POST') {
@@ -114,7 +114,7 @@ async function serve(request: Request, env: Env, context: Context) {
     if (typeof body?.revision !== 'string') return Response.json({ error: 'Révision du brouillon requise.' }, { status: 400 });
     const queued = await buildJobs.enqueue(body.revision, env.TESTV1_WORKFLOW_COMMIT!);
     if (!queued) return Response.json({ error: 'Brouillon modifié ou compilation déjà en cours.' }, { status: 409 });
-    if (!await dispatchBuild(queued.job.id)) return Response.json({ error: 'Impossible de confirmer le périmètre GitHub TESTv1 public.' }, { status: 503 });
+    if (!await dispatchBuild(queued.job.id)) return Response.json({ error: 'Le déclenchement GitHub Actions n’a pas pu être confirmé.' }, { status: 503 });
     return Response.json({ id: queued.job.id }, { status: 202 });
   }
   const isStudio = url.pathname === '/api/studio';

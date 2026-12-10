@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { buildEditorialCandidate } from './candidate-build';
 import { reviewAcousticEvidence, type AcousticRequest } from './acoustic-alignment';
 import { editorialCatalog } from './catalogue';
@@ -43,11 +44,24 @@ async function broker(step: string, value?: object | FormData) {
     const failure = await response.json().catch(() => null) as { code?: unknown } | null;
     const code = typeof failure?.code === 'string' && /^(?:asset-upload-incomplete|public-baseline|private-preview|build-service|cloudflare-http-[1-5]\d\d)$/.test(failure.code)
       ? `, ${failure.code}` : '';
-    throw new BuildServiceResponseError(`HTTP ${response.status}${code}`);
+    throw new BuildServiceResponseError(response.status, `HTTP ${response.status}${code}`);
   }
   return response;
 }
-class BuildServiceResponseError extends Error {}
+class BuildServiceResponseError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+async function claimBuild() {
+  const maxRetries = 5;
+  for (let retries = 0; ; retries++) {
+    try { return await broker('claim', {}); }
+    catch (error) {
+      if (!(error instanceof BuildServiceResponseError) || error.status !== 425 || retries >= maxRetries) throw error;
+      await delay(2_000);
+    }
+  }
+}
 
 async function privateMedia(sha256: string, bytes: number, path: string) {
   if (!/^[a-f0-9]{64}$/.test(sha256)) throw new Error('Invalid media checksum');
@@ -141,7 +155,7 @@ async function runCandidate(draft: EditorialDraft, workspace: string) {
 
 let phase = 'claim';
 try {
-  const claim = await broker('claim', {});
+  const claim = await claimBuild();
   const input = await claim.json() as { alignment: AcousticRequest } | { draft: EditorialDraft };
   const workspace = await mkdtemp(join(runnerTemp, 'dday-testv1-'));
   if ('alignment' in input) await runAlignment(input.alignment, workspace);

@@ -67,6 +67,7 @@ export async function serveCloudflareBuild(request: Request, env: Environment, v
   try {
     if (step === 'claim' && request.method === 'POST') {
       const job = await jobs.claim(id, commit, runId, attempt);
+      if (!job && await jobs.canRetryClaim(id, commit, runId)) return reply({ error: 'GitHub run registration pending' }, 425);
       if (!job) return reply({ error: 'Build is no longer available' }, 409);
       return reply(job.alignment_input ? { alignment: JSON.parse(job.alignment_input) } : { revision: job.revision, draft: JSON.parse(job.draft) });
     }
