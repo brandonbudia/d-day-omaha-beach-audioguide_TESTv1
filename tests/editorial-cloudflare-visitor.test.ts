@@ -52,12 +52,20 @@ test('public audio responds to byte ranges and preserves the exact full audio fo
   assert.equal(head.headers.get('Content-Length'), '8');
 });
 
-test('a range request does not reinterpret a missing audio path served by the SPA fallback', async () => {
-  const missing = await visitor.fetch(new Request(origin + '/audio/fr/missing.mp3', { headers: { Range: 'bytes=0-1' } }),
-    { ASSETS: { fetch: async () => new Response('<!doctype html>', { headers: { 'Content-Type': 'text/html' } }) } });
-  assert.equal(missing.status, 200);
-  assert.equal(missing.headers.get('Content-Range'), null);
-  assert.equal(await missing.text(), '<!doctype html>');
+test('a missing MP3 returns an uncacheable 404, while SPA navigation keeps its HTML', async () => {
+  const env = { ASSETS: { fetch: async () => new Response('<!doctype html>', { headers: { 'Content-Type': 'text/html; charset=utf-8' } }) } };
+  for (const [method, headers] of [
+    ['GET', {}], ['GET', { Range: 'bytes=0-1' }], ['HEAD', { Range: 'bytes=0-1' }],
+  ] as const) {
+    const missing = await visitor.fetch(new Request(origin + '/audio/fr/missing.mp3', { method, headers }), env);
+    assert.equal(missing.status, 404);
+    assert.equal(missing.headers.get('Cache-Control'), 'no-store');
+    assert.equal(missing.headers.get('Content-Range'), null);
+    assert.equal(missing.body, null);
+  }
+  const station = await visitor.fetch(new Request(origin + '/stop/15'), env);
+  assert.equal(station.status, 200);
+  assert.equal(await station.text(), '<!doctype html>');
 });
 
 test('the uploaded manifest supplies the size if the Assets binding omits Content-Length', async () => {

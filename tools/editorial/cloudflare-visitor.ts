@@ -56,7 +56,12 @@ export default {
     assetHeaders.delete('If-Range');
     if (rangeHeader) assetHeaders.set('Accept-Encoding', 'identity');
     const full = await env.ASSETS.fetch(new Request(request, { headers: assetHeaders }));
-    if (full.status !== 200 || full.headers.get('Content-Type')?.split(';')[0] !== 'audio/mpeg') return full;
+    const contentType = full.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+    if (full.status === 200 && contentType === 'text/html') {
+      void full.body?.cancel().catch(() => undefined);
+      return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
+    }
+    if (full.status !== 200 || contentType !== 'audio/mpeg') return full;
     const size = Number(full.headers.get('Content-Length')) || env.VISITOR_AUDIO_LENGTHS?.[path] || 0;
     if (!Number.isSafeInteger(size) || size <= 0 || !['', 'identity'].includes(full.headers.get('Content-Encoding') ?? '')) return full;
     const headers = new Headers(full.headers);
