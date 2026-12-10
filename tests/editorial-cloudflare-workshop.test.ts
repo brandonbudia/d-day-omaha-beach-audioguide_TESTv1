@@ -9,7 +9,7 @@ const signedIn = { access: { getIdentity: async () => ({ email: 'admin@example.t
 
 test('workshop requires the verified Access context before reading assets or APIs', async () => {
   const env = { ASSETS: { fetch: async () => assert.fail('an anonymous request must not read an asset') } };
-  for (const path of ['/', '/editor.mjs', '/catalog.json', '/api/studio', '/api/languages?stationId=10&language=fr']) {
+  for (const path of ['/', '/editor.mjs', '/catalog.json', '/api/studio', '/api/languages?stationId=10&language=fr', '/api/alignment']) {
     const response = await workshop.fetch(new Request(origin + path), env, {});
     assert.equal(response.status, 403);
     assert.equal(response.headers.get('Cache-Control'), 'private, no-store');
@@ -46,10 +46,12 @@ test('workshop provides only the configured HTTPS home as logout destination', a
   }
 });
 
-test('workshop rejects cross-origin comparison and shared draft writes in this deployment', async () => {
+test('workshop rejects cross-origin editorial requests and shared draft writes in this deployment', async () => {
   const env = { ASSETS: { fetch: async () => assert.fail('the request must not read an asset') } };
-  const compare = new Request(`${origin}/api/languages/compare`, { method: 'POST', headers: { Origin: 'https://other.example.test' } });
-  assert.equal((await workshop.fetch(compare, env, signedIn)).status, 403);
+  for (const path of ['/api/languages/compare', '/api/alignment']) {
+    const request = new Request(origin + path, { method: 'POST', headers: { Origin: 'https://other.example.test' } });
+    assert.equal((await workshop.fetch(request, env, signedIn)).status, 403);
+  }
   const draft = new Request(`${origin}/api/draft`, { method: 'PUT', headers: { Origin: origin } });
   assert.equal((await workshop.fetch(draft, env, signedIn)).status, 405);
 });

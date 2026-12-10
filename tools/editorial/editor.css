@@ -21,6 +21,7 @@
 .transcript-row textarea, #transcript-reference { width: 100%; }
 .transcript-bounds input { max-width: 9rem; }
 #transcript-audio { display: block; width: min(100%, 34rem); margin-block: .5rem; }
+#transcript-identity { overflow-wrap: anywhere; }
 #transcript-player, #transcript-panel, #translation-form, #alignment-panel { margin-block: 1rem; }
 #transcript-status[data-error] { color: #8b331d; }
 *, *::before, *::after { box-sizing: border-box; }
