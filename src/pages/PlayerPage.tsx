@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { BookOpen, ChevronLeft, ChevronRight, FileText, LoaderCircle, Pause, Play, RotateCcw, RotateCw, Settings2, X } from 'lucide-react';
-import { audioPlayer, AudioState } from '../audio/audioStore';
+import { audioPlayer } from '../audio/audioStore';
+import { useAudioSelector } from '../audio/useAudioSelector';
 import { STOPS } from '../data/stops';
 import { LANGUAGES, t, SupportedLanguage } from '../i18n/translations';
 import { Scrubber } from '../components/Scrubber';
@@ -18,6 +19,21 @@ interface PlayerPageProps {
   currentLang: SupportedLanguage;
 }
 
+function PlayingTranscript(props: Omit<React.ComponentProps<typeof SyncedTranscript>, 'currentTime'>) {
+  const currentTime = useAudioSelector((state) => state.currentTime);
+  return <SyncedTranscript {...props} currentTime={currentTime} />;
+}
+
+function PlayerScrubber(props: Omit<React.ComponentProps<typeof Scrubber>, 'currentTime'>) {
+  const currentTime = useAudioSelector((state) => state.currentTime);
+  return <Scrubber {...props} currentTime={currentTime} />;
+}
+
+function selectTime(seconds: number) {
+  audioPlayer.seek(seconds);
+  if (!audioPlayer.getState().isPlaying) void audioPlayer.play();
+}
+
 const compactSyntheticNarration: Record<SupportedLanguage, string> = {
   fr: 'Voix de synthèse · traduction non officielle',
   en: 'Synthetic voice · unofficial translation',
@@ -29,7 +45,16 @@ const compactSyntheticNarration: Record<SupportedLanguage, string> = {
 };
 
 export const PlayerPage: React.FC<PlayerPageProps> = ({ onSelectStopDetail, currentLang }) => {
-  const [audioState, setAudioState] = useState<AudioState>(audioPlayer.getState());
+  const currentStopId = useAudioSelector((state) => state.currentStopId);
+  const language = useAudioSelector((state) => state.language);
+  const duration = useAudioSelector((state) => state.duration);
+  const isPlaying = useAudioSelector((state) => state.isPlaying);
+  const isBuffering = useAudioSelector((state) => state.isBuffering);
+  const playbackRate = useAudioSelector((state) => state.playbackRate);
+  const playbackRateRejected = useAudioSelector((state) => state.playbackRateRejected);
+  const isVoiceBoostActive = useAudioSelector((state) => state.isVoiceBoostActive);
+  const error = useAudioSelector((state) => state.error);
+  const errorReason = useAudioSelector((state) => state.errorReason);
   const [isTranscriptOpen, setIsTranscriptOpen] = useState(true);
   const [transcriptTextSize, setTranscriptTextSize] = useState(() => {
     try { const size = Number(localStorage.getItem('dday-transcript-text-size')); return size >= 16 && size <= 30 ? size : 20; }
@@ -43,7 +68,6 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ onSelectStopDetail, curr
   const transcriptToggleRef = useRef<HTMLButtonElement>(null);
   const stationHeadingId = React.useId();
 
-  useEffect(() => audioPlayer.subscribe(setAudioState), []);
   useEffect(() => { try { localStorage.setItem('dday-transcript-text-size', String(transcriptTextSize)); } catch { /* Reading remains available without storage. */ } }, [transcriptTextSize]);
 
   // Include wrapped accessibility controls and safe-area insets in the available space.
@@ -63,8 +87,8 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ onSelectStopDetail, curr
   }, []);
 
   useEffect(() => {
-    if (audioState.isPlaying) setIsTranscriptOpen(true);
-  }, [audioState.isPlaying, audioState.currentStopId]);
+    if (isPlaying) setIsTranscriptOpen(true);
+  }, [isPlaying, currentStopId]);
 
   useEffect(() => {
     const dialog = settingsRef.current;
@@ -72,24 +96,19 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ onSelectStopDetail, curr
     if (!settingsOpen && dialog?.open) dialog.close();
   }, [settingsOpen]);
 
-  const currentStop = STOPS.find((stop) => stop.id === audioState.currentStopId) ?? STOPS[0];
+  const currentStop = STOPS.find((stop) => stop.id === currentStopId) ?? STOPS[0];
   const title = getStopLabel(currentStop, currentLang, 'playerTitle');
   const imageTitle = getStopLabel(currentStop, currentLang);
   const currentIndex = STOPS.findIndex((stop) => stop.id === currentStop.id);
   const nextStop = STOPS[currentIndex + 1];
   const nextTitle = nextStop ? getStopLabel(nextStop, currentLang) : null;
-  const resource = getMediaResource(currentStop.id, audioState.language);
+  const resource = getMediaResource(currentStop.id, language);
   const syntheticNarration = resource.reason === 'synthetic-narration';
-  const { status: transcriptStatus, transcript } = useTranscript(currentStop.id, audioState.language, resource);
+  const { status: transcriptStatus, transcript } = useTranscript(currentStop.id, language, resource);
   const followsPhrases = transcript?.mode === 'phrase-synchronized';
-  const showsFollowingHelp = followsPhrases || audioState.language === 'fr' || audioState.language === 'en';
+  const showsFollowingHelp = followsPhrases || language === 'fr' || language === 'en';
   const colorAssistanceHint = followsPhrases ? 'reading_phrase_color_assistance_hint'
     : showsFollowingHelp ? 'reading_color_assistance_hint' : null;
-  const selectTime = (seconds: number) => {
-    audioPlayer.seek(seconds);
-    if (!audioState.isPlaying) void audioPlayer.play();
-  };
-
   return (
     <div className="player-page" data-reduced-motion={preferences.reducedMotion} style={{
       '--player-header-height': `${shellHeights.header}px`,
@@ -98,7 +117,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ onSelectStopDetail, curr
       <section className="player-station" aria-labelledby={stationHeadingId}>
         <img className="player-cover" src={currentStop.imageUrl} alt={imageTitle.text} lang={imageTitle.language} />
         <div className="player-station-copy">
-          <p className="player-eyebrow">{t('station_badge', currentLang, { num: currentStop.number, total: STOPS.length })} · {LANGUAGES.find((lang) => lang.code === audioState.language)?.short}</p>
+          <p className="player-eyebrow">{t('station_badge', currentLang, { num: currentStop.number, total: STOPS.length })} · {LANGUAGES.find((lang) => lang.code === language)?.short}</p>
           <h2 id={stationHeadingId} lang={title.language}>{title.text}</h2>
           {syntheticNarration
             ? <p className="player-speakers player-narration-provenance">
@@ -121,8 +140,8 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ onSelectStopDetail, curr
             <FileText size={18} aria-hidden="true" /> {t('tab_transcript', currentLang)}
             <span aria-hidden="true">{isTranscriptOpen ? '−' : '+'}</span>
           </button>
-          <button type="button" className="player-speed-button" onClick={() => audioPlayer.cyclePlaybackRate()} aria-label={t('reading_speed_current', currentLang, { speed: audioState.playbackRate })}>
-            <span>{t('speed', currentLang)}</span><strong>{audioState.playbackRate}×</strong>
+          <button type="button" className="player-speed-button" onClick={() => audioPlayer.cyclePlaybackRate()} aria-label={t('reading_speed_current', currentLang, { speed: playbackRate })}>
+            <span>{t('speed', currentLang)}</span><strong>{playbackRate}×</strong>
           </button>
           <div className="player-text-size" role="group" aria-label={t('reading_text_size', currentLang)}>
             <button type="button" className="player-icon-button" disabled={transcriptTextSize <= 16} onClick={() => setTranscriptTextSize((size) => Math.max(16, size - 2))} aria-label={t('reading_text_decrease', currentLang)}>A−</button>
@@ -134,16 +153,15 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ onSelectStopDetail, curr
           {resource.status === 'ready' && transcript && <TranscriptNotice transcript={transcript} language={currentLang} compact />}
           {transcriptStatus === 'loading' ? <p className="player-resource-notice" role="status" aria-busy="true">{x('transcriptLoading', currentLang)}</p>
             : transcript && (transcript.mode === 'synchronized' || followsPhrases) ? (
-            <SyncedTranscript
-              key={`${currentStop.id}-${audioState.language}`}
+            <PlayingTranscript
+              key={`${currentStop.id}-${language}`}
               segments={transcript.segments}
               untimedPhrases={transcript.untimedPhrases}
-              language={transcript.contentLanguage ?? audioState.language}
+              language={transcript.contentLanguage ?? language}
               uiLanguage={currentLang}
               phraseOnly={followsPhrases}
-              currentTime={audioState.currentTime}
               textSize={transcriptTextSize}
-              isPlaying={audioState.isPlaying}
+              isPlaying={isPlaying}
               reducedMotion={preferences.reducedMotion}
               onSelectPhrase={selectTime}
             />
@@ -165,14 +183,14 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ onSelectStopDetail, curr
       </section>
 
       <section className="player-transport" aria-label={x('audioControls', currentLang)}>
-        {audioState.error && resource.status !== 'unavailable' && <p role="alert" className="player-error">{audioState.errorReason === 'network' ? t('audio_error', currentLang) : x('playbackRetry', currentLang)}</p>}
-        <Scrubber currentTime={audioState.currentTime} duration={resource.status === 'unavailable' ? 0 : audioState.duration} language={currentLang} status={audioState.isBuffering ? x('audioLoading', currentLang) : undefined} onSeek={(seconds) => audioPlayer.seek(seconds)} />
+        {error && resource.status !== 'unavailable' && <p role="alert" className="player-error">{errorReason === 'network' ? t('audio_error', currentLang) : x('playbackRetry', currentLang)}</p>}
+        <PlayerScrubber duration={resource.status === 'unavailable' ? 0 : duration} language={currentLang} status={isBuffering ? x('audioLoading', currentLang) : undefined} onSeek={(seconds) => audioPlayer.seek(seconds)} />
         <div className="player-transport-buttons">
           <button type="button" className="player-track-button" onClick={() => audioPlayer.prevStop()} disabled={currentIndex === 0} aria-label={t('btn_prev', currentLang)}><ChevronLeft size={26} aria-hidden="true" /><span>{t('btn_prev', currentLang)}</span></button>
           <button type="button" className="player-skip-button" disabled={resource.status === 'unavailable'} onClick={() => audioPlayer.rewind(15)} aria-label={t('rewind_15', currentLang)}><RotateCcw size={21} aria-hidden="true" /><span>15 s</span></button>
           <button type="button" className="player-play-button" disabled={resource.status === 'unavailable'} onClick={() => audioPlayer.togglePlayPause()}>
-            {audioState.isBuffering ? <LoaderCircle size={27} aria-hidden="true" /> : audioState.isPlaying ? <Pause size={27} fill="currentColor" aria-hidden="true" /> : <Play size={27} fill="currentColor" aria-hidden="true" />}
-            <span>{audioState.isPlaying || audioState.isBuffering ? ({ fr: 'Pause', en: 'Pause', de: 'Pause', it: 'Pausa', pl: 'Pauza', nl: 'Pauze', es: 'Pausa' }[currentLang]) : ({ fr: 'Écouter', en: 'Play', de: 'Start', it: 'Ascolta', pl: 'Odtwórz', nl: 'Afspelen', es: 'Escuchar' }[currentLang])}</span>
+            {isBuffering ? <LoaderCircle size={27} aria-hidden="true" /> : isPlaying ? <Pause size={27} fill="currentColor" aria-hidden="true" /> : <Play size={27} fill="currentColor" aria-hidden="true" />}
+            <span>{isPlaying || isBuffering ? ({ fr: 'Pause', en: 'Pause', de: 'Pause', it: 'Pausa', pl: 'Pauza', nl: 'Pauze', es: 'Pausa' }[currentLang]) : ({ fr: 'Écouter', en: 'Play', de: 'Start', it: 'Ascolta', pl: 'Odtwórz', nl: 'Afspelen', es: 'Escuchar' }[currentLang])}</span>
           </button>
           <button type="button" className="player-skip-button" disabled={resource.status === 'unavailable'} onClick={() => audioPlayer.forward(15)} aria-label={t('forward_15', currentLang)}><RotateCw size={21} aria-hidden="true" /><span>15 s</span></button>
           <button type="button" className="player-track-button" onClick={() => audioPlayer.nextStop()} aria-label={t('btn_next', currentLang)}><ChevronRight size={26} aria-hidden="true" /><span>{t('btn_next', currentLang)}</span></button>
@@ -185,7 +203,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ onSelectStopDetail, curr
         if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) setSettingsOpen(false);
       }}>
         <div className="player-settings-heading"><h2 id="player-settings-title">{t('reading_settings', currentLang)}</h2><button type="button" className="player-icon-button" onClick={() => setSettingsOpen(false)} aria-label={t('close_reading_settings', currentLang)}><X size={22} aria-hidden="true" /></button></div>
-        <PlaybackSpeedSettings language={currentLang} rate={audioState.playbackRate} rejected={audioState.playbackRateRejected} onRateChange={(rate) => audioPlayer.setPlaybackRate(rate)} />
+        <PlaybackSpeedSettings language={currentLang} rate={playbackRate} rejected={playbackRateRejected} onRateChange={(rate) => audioPlayer.setPlaybackRate(rate)} />
         {showsFollowingHelp && <aside className="player-reading-help" aria-label={t('reading_help_title', currentLang)}>
           <h3>{t('reading_help_title', currentLang)}</h3>
           <ul>
@@ -203,7 +221,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ onSelectStopDetail, curr
           <span><strong>{t(label, currentLang)}</strong>{hint && <small>{t(hint, currentLang)}</small>}</span>
           <input type="checkbox" checked={preferences[key]} onChange={() => toggle(key)} />
         </label>)}
-        <div className="player-setting-row"><span>{t('voice_boost', currentLang)}</span><button type="button" className="player-secondary-button" aria-pressed={audioState.isVoiceBoostActive} onClick={() => audioPlayer.toggleVoiceBoost()}>{t(audioState.isVoiceBoostActive ? 'reading_on' : 'reading_off', currentLang)}</button></div>
+        <div className="player-setting-row"><span>{t('voice_boost', currentLang)}</span><button type="button" className="player-secondary-button" aria-pressed={isVoiceBoostActive} onClick={() => audioPlayer.toggleVoiceBoost()}>{t(isVoiceBoostActive ? 'reading_on' : 'reading_off', currentLang)}</button></div>
         <details className="player-text-info"><summary>{t('archive_note_title', currentLang)}</summary><p>{t('archive_note_body', currentLang)}</p>{syntheticNarration && <p>{x('syntheticNarration', currentLang)}</p>}{transcript && <TranscriptNotice transcript={transcript} language={currentLang} />}</details>
         {nextStop && nextTitle && <button type="button" className="player-next-detail" onClick={() => onSelectStopDetail(nextStop.id)}>{t('next_stop_distance', currentLang)}<strong lang={nextTitle.language}>{nextTitle.text}</strong><ChevronRight size={20} aria-hidden="true" /></button>}
       </dialog>
