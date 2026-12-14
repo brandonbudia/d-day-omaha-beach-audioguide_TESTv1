@@ -6,7 +6,6 @@ import { PWAInstallPrompt } from './components/PWAInstallPrompt';
 import { PWAInstallAction } from './components/PWAInstallAction';
 import { WelcomePage } from './pages/WelcomePage';
 import { ParcoursPage } from './pages/ParcoursPage';
-import { StopDetailPage } from './pages/StopDetailPage';
 import { audioPlayer, getResumablePlayback } from './audio/audioStore';
 import { useAudioSelector } from './audio/useAudioSelector';
 import { formatTime } from './audio/formatTime';
@@ -22,8 +21,9 @@ import { experienceText as x } from './i18n/experienceLabels';
 import { PracticalHelp } from './components/PracticalHelp';
 
 const PlayerPage = React.lazy(() => import('./pages/PlayerPage').then((module) => ({ default: module.PlayerPage })));
+const StopDetailPage = React.lazy(() => import('./pages/StopDetailPage').then((module) => ({ default: module.StopDetailPage })));
 
-class PlayerLoadBoundary extends React.Component<{children: React.ReactNode; fallback: React.ReactNode}> {
+class RouteLoadBoundary extends React.Component<{children: React.ReactNode; fallback: React.ReactNode}> {
   state = { failed: false };
 
   static getDerivedStateFromError() { return { failed: true }; }
@@ -161,8 +161,17 @@ export default function App() {
           <PracticalHelp language={language} />
         </div>}
         {activeTab === 'parcours' && <ParcoursPage onSelectStopDetail={(id) => go('arret', id)} onOpenPlayer={() => go('lecteur')} currentLang={language} />}
-        {activeTab === 'arret' && <StopDetailPage stopId={selectedStopId} onNavigateStop={(id) => go('arret', id)} onOpenPlayer={() => go('lecteur')} currentLang={language} />}
-        {activeTab === 'lecteur' && <PlayerLoadBoundary fallback={
+        {activeTab === 'arret' && <RouteLoadBoundary key="stop-detail" fallback={
+          <section className="museum-card p-5">
+            <p role="alert">{x('stopLoadFailed', language)}</p>
+            <button type="button" className="museum-button-secondary mt-3" onClick={() => go('parcours')}>{t('nav_tour', language)}</button>
+          </section>
+        }>
+          <React.Suspense fallback={<p role="status" aria-busy="true">{titles.arret}…</p>}>
+            <StopDetailPage stopId={selectedStopId} onNavigateStop={(id) => go('arret', id)} onOpenPlayer={() => go('lecteur')} currentLang={language} />
+          </React.Suspense>
+        </RouteLoadBoundary>}
+        {activeTab === 'lecteur' && <RouteLoadBoundary key="player" fallback={
           <section className="museum-card p-5">
             <p role="alert">{x('playerLoadFailed', language)}</p>
             <button type="button" className="museum-button-secondary mt-3" onClick={() => go('arret', audioStopId)}>
@@ -173,7 +182,7 @@ export default function App() {
           <React.Suspense fallback={<p role="status" aria-busy="true">{t('nav_player', language)}…</p>}>
             <PlayerPage onSelectStopDetail={(id) => go('arret', id)} currentLang={language} />
           </React.Suspense>
-        </PlayerLoadBoundary>}
+        </RouteLoadBoundary>}
       </main>
       {activeTab !== 'lecteur' && <PersistentPlayerBar onOpenFullPlayer={() => go('lecteur')} />}
       <BottomNav currentTab={activeTab} onSelectTab={(tab) => go(tab)} />
