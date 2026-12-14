@@ -57,6 +57,9 @@ input[type="file"] { display: block; width: 100%; margin-block: .4rem; }
 #status[data-error] { color: #8b331d; }
 #backup-status[data-error] { color: #8b331d; }
 #backup-preview, #backup-parts { overflow-wrap: anywhere; }
+.language-readiness-list { list-style: none; padding: 0; margin: .65rem 0 0; }
+.language-readiness-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem .7rem; border-block-start: 1px solid var(--line); padding-block: .45rem; }
+.language-readiness-list li span { flex: 1 1 15rem; overflow-wrap: anywhere; }
 .catalog, #editor, .empty { background: var(--paper); border: 1px solid var(--line); border-radius: .45rem; min-width: 0; padding: clamp(.85rem, 2.5vw, 1.5rem); }
 .catalog .filters { margin: .65rem 0 .45rem; }
 .stations { list-style: none; padding: 0 .25rem; margin: 0 -.25rem; max-height: 65vh; overflow-y: auto; }

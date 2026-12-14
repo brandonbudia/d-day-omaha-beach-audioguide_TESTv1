@@ -173,6 +173,9 @@ async function languageResult(method: string | undefined, url: URL, readJson: ()
     const { publishedAudio, editableAudio, editableTranscript } = selectedStation(context, stationId, language);
     if (read) {
       const transcript = await publishedTranscript(context, stationId, language, publishedAudio);
+      if (url.searchParams.get('summary') === '1') {
+        return { status: 200, value: { mode: transcript?.mode ?? 'missing', reviewed: transcript?.provenance?.humanListeningReviewed === true } };
+      }
       return { status: 200, value: { version: 1, stationId, language,
         published: { audio: publishedAudio, transcript }, draft: { audio: editableAudio, transcript: editableTranscript } } };
     }

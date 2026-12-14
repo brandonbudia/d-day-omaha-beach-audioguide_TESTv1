@@ -144,6 +144,7 @@ function render() {
   renderPreview();
   renderMedia();
   languages.refresh();
+  if ($('language-readiness').open) void renderLanguageReadiness();
 }
 
 function renderList() {
@@ -274,6 +275,69 @@ function syncMediaInput() {
   $('media-credit').required = image;
   $('media-file').accept = image ? '.jpg,.jpeg,.png,.webp' : '.mp3,audio/mpeg';
 }
+
+const languageReadiness = new Map();
+let readinessRequest = 0;
+
+function renderLanguageRow(station, original, language, published) {
+  const translation = station.translations?.[language];
+  const audio = station.media.find((item) => item.kind === 'audio' && item.language === language);
+  const historicalAudio = original?.audio.find((item) => item.language === language);
+  const script = station.transcripts?.[language];
+  const audioSha256 = audio?.sha256 ?? historicalAudio?.sha256;
+  const hasCompleteTranslation = Object.keys(STATION_FIELDS).every((key) => !station[key]?.trim() || translation?.fields[key]?.trim());
+  const sheetLabel = language === 'fr' ? 'Fiche de référence' : hasCompleteTranslation
+    ? translation.status === 'validated' ? 'Fiche traduite et validée' : 'Traduction de la fiche à vérifier'
+    : 'Traduction de la fiche à compléter';
+  const audioLabel = audio ? 'Audio proposé' : historicalAudio?.status === 'ready' ? 'Audio du catalogue' :
+    historicalAudio?.status === 'unverified' ? 'Audio à vérifier' : 'Audio manquant';
+  const scriptLabel = script ? script.audioSha256 !== audioSha256 ? 'Repères liés à un autre audio' :
+    script.review === 'validated' ? 'Transcription validée' : 'Transcription à relire'
+    : audio && audio.sha256 !== historicalAudio?.sha256 ? 'Transcription à préparer pour ce MP3'
+    : !original ? 'Transcription manquante'
+    : !published ? 'Vérification du texte indisponible'
+    : ['missing', 'french-fallback'].includes(published.mode) ? 'Transcription dans cette langue manquante'
+    : published.reviewed ? 'Transcription du catalogue relue' : 'Transcription du catalogue à relire';
+  const row = document.createElement('li');
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = languageNames.of(language);
+  button.addEventListener('click', () => {
+    if (!languages.openLanguage(language)) return;
+    $('language-panel').open = true;
+    $('editor-language').focus();
+  });
+  const summary = document.createElement('span');
+  summary.textContent = `${sheetLabel} · ${audioLabel} · ${scriptLabel}`;
+  row.append(button, summary);
+  return row;
+}
+
+async function renderLanguageReadiness() {
+  const request = ++readinessRequest;
+  const station = currentStation();
+  if (!station) return;
+  const original = baseline.get(station.id);
+  const list = $('language-readiness-list');
+  const progress = $('language-readiness-status');
+  if (list.dataset.station !== station.id) list.replaceChildren();
+  list.dataset.station = station.id;
+  if (original && !languageReadiness.has(station.id)) {
+    const loading = Promise.all(LANGUAGES.map((language) => api(`languages?stationId=${station.id}&language=${language}&summary=1`)
+      .catch(() => undefined)));
+    languageReadiness.set(station.id, loading);
+  }
+  progress.textContent = original && !list.children.length ? 'Vérification des contenus du catalogue…' : '';
+  const published = await languageReadiness.get(station.id) ?? [];
+  if (request !== readinessRequest || currentStation()?.id !== station.id) return;
+  if (original && published.some((item) => !item)) languageReadiness.delete(station.id);
+  progress.textContent = '';
+  list.replaceChildren(...LANGUAGES.map((language, index) => renderLanguageRow(station, original, language, published[index])));
+}
+
+$('language-readiness').addEventListener('toggle', (event) => {
+  if (event.currentTarget.open) void renderLanguageReadiness();
+});
 
 $('search').addEventListener('input', renderList);
 $('stations').addEventListener('click', (event) => {

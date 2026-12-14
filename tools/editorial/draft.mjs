@@ -177,7 +177,8 @@ export function summarizeDraft(draft, catalog) {
   return {
     created: draft.stations.filter(({ id }) => !original.has(id)).map(({ id }) => id),
     edited: draft.stations.filter(({ id, ...station }) => original.has(id) &&
-      (station.translations || station.transcripts || Object.keys(STATION_FIELDS).some((key) => station[key] !== original.get(id)[key]))).map(({ id }) => id),
+      (station.media.length || station.translations || station.transcripts || station.approvedTranscripts ||
+        Object.keys(STATION_FIELDS).some((key) => station[key] !== original.get(id)[key]))).map(({ id }) => id),
     archived: draft.stations.filter((station) => station.archived).map(({ id }) => id),
     reordered: retainedOrder.some((id, index) => id !== originalOrder[index]),
     mediaCount: draft.stations.reduce((count, station) => count + station.media.length, 0),

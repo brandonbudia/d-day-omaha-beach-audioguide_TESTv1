@@ -284,10 +284,14 @@ export function setupLanguageEditor({ getContext, save, api }) {
     }).catch(() => { if (activeKey === key) report('Le texte d’origine est momentanément indisponible.', true); });
   }
 
-  selector.addEventListener('change', () => {
-    if (!askLeave()) { selector.value = context.language; return; }
+  function openLanguage(language) {
+    if (language === context?.language) return true;
+    if (!askLeave()) { selector.value = context.language; return false; }
+    selector.value = language;
     refresh(true);
-  });
+    return true;
+  }
+  selector.addEventListener('change', () => { openLanguage(selector.value); });
   $('translation-review').addEventListener('change', (event) => { model.translationReview = event.target.value; });
   $('translation-form').addEventListener('submit', (event) => {
     event.preventDefault();
@@ -445,5 +449,5 @@ export function setupLanguageEditor({ getContext, save, api }) {
     report('Propositions reprises pour relecture. Les bornes de passages manquantes sont à saisir à l’écoute.');
   });
 
-  return { refresh, dirty, askLeave };
+  return { refresh, dirty, askLeave, openLanguage };
 }

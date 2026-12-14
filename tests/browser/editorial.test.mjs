@@ -127,6 +127,15 @@ test('the workshop restores a verified backup and a missing binary only after ch
     const duplicated = await (await api('/api/studio')).json();
     assert.deepEqual(duplicated.draft.stations.at(-1).media, draft.stations[0].media);
     assert.equal(duplicated.draft.stations[0].id, '01');
+    await tab.click('#language-readiness > summary');
+    await tab.waitFor(() => document.querySelectorAll('#language-readiness-list li').length === 7);
+    assert.match(await tab.evaluate(() => document.querySelector('#language-readiness-list li').textContent), /Audio manquant/);
+    await tab.click('#language-readiness-list li:nth-child(2) button');
+    assert.equal(await tab.evaluate(() => document.activeElement?.id), 'editor-language');
+    assert.equal(await tab.evaluate(() => document.getElementById('editor-language').value), 'en');
+    await tab.click('[data-station="10"]');
+    await tab.waitFor(() => document.querySelector('#language-readiness-list li').textContent.includes('Audio du catalogue') &&
+      document.querySelector('#language-readiness-list li').textContent.includes('Transcription du catalogue'));
   } finally {
     try { await browser?.close(); }
     finally {
