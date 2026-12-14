@@ -47,6 +47,12 @@
               <button type="button" id="validate-draft">Vérifier le brouillon</button>
               <button type="button" id="prepare-release" class="primary">Préparer un aperçu</button>
             </div>
+            <details id="draft-history" hidden>
+              <summary>Dernières sauvegardes du brouillon</summary>
+              <p class="muted">Exportez un état antérieur pour le consulter ou le récupérer. Les fichiers médias sont sauvegardés séparément.</p>
+              <p id="draft-history-status" role="status" class="muted"></p>
+              <ul id="draft-history-list" class="language-readiness-list"></ul>
+            </details>
           </section>
           <section id="version-tools" aria-labelledby="version-heading">
             <h2 id="version-heading">Aperçu et publication sur ce poste</h2>

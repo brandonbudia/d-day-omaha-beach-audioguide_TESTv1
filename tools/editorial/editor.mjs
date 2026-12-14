@@ -70,6 +70,7 @@ function persistDraft() {
         status(`Brouillon enregistré ${storagePlace()}.`);
         $('storage-status').textContent = `Brouillon enregistré ${storagePlace()}.`;
       }
+      if ($('draft-history').open) void refreshDraftHistory();
     } catch (error) {
       if (error.status === 409) conflict = true;
       if (snapshot === draft) {
@@ -553,6 +554,44 @@ function downloadDraft(content, name) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+let historyRefresh = 0;
+async function refreshDraftHistory() {
+  const serial = ++historyRefresh;
+  const message = $('draft-history-status');
+  const list = $('draft-history-list');
+  try {
+    const { entries } = await api('draft/history');
+    if (serial !== historyRefresh) return;
+    message.textContent = entries.length ? '' : 'Les nouvelles sauvegardes apparaîtront ici.';
+    list.replaceChildren(...entries.map(({ revision, author, savedAt }) => {
+      const item = document.createElement('li');
+      const label = document.createElement('span');
+      label.textContent = `${new Date(savedAt).toLocaleString('fr')} · ${author}`;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = 'Exporter cette sauvegarde';
+      button.setAttribute('aria-label', `${button.textContent} du ${label.textContent}`);
+      button.addEventListener('click', async () => {
+        button.disabled = true;
+        try {
+          const previous = validateDraft(await api(`draft/history/${revision}`), catalog);
+          downloadDraft(JSON.stringify(previous), `d-day-brouillon-${revision.slice(0, 8)}.json`);
+          message.textContent = 'État du brouillon exporté.';
+        } catch (error) { message.textContent = error.message; }
+        finally { button.disabled = false; }
+      });
+      item.append(label, button);
+      return item;
+    }));
+  } catch (error) {
+    if (serial === historyRefresh) message.textContent = error.message;
+  }
+}
+
+$('draft-history').addEventListener('toggle', (event) => {
+  if (event.currentTarget.open) void refreshDraftHistory();
+});
+
 $('export').addEventListener('click', () => {
   try {
     if (hasUnsavedEdits() || languages.dirty()) throw new Error('Enregistrez la station ou son contenu par langue avant d’exporter le brouillon.');
@@ -902,6 +941,7 @@ try {
           $('version-heading').textContent = 'Aperçu privé et publication TESTv1';
         }
         $('version-tools').hidden = !workspace.cloudflarePublication;
+        $('draft-history').hidden = false;
       }
       displayVersions(workspace.active);
     }

@@ -45,7 +45,18 @@ async function boundedBody(request: Request) {
   catch { throw new DraftRequestError(400, 'Brouillon JSON invalide.'); }
 }
 
-export async function writeSharedDraft(database: DraftDatabase, request: Request) {
+export async function readDraftHistory(database: DraftDatabase, revision?: string) {
+  if (revision !== undefined) {
+    const snapshot = await database.prepare('SELECT draft FROM editorial_draft_history WHERE revision = ?').bind(revision)
+      .first<{ draft: string }>();
+    return snapshot ? Response.json(JSON.parse(snapshot.draft)) : Response.json({ error: 'Cette sauvegarde n’est plus dans l’historique.' }, { status: 404 });
+  }
+  const row = await database.prepare(`SELECT json_group_array(json_object('revision', revision, 'author', saved_by, 'savedAt', saved_at)) AS entries
+    FROM (SELECT revision, saved_by, saved_at FROM editorial_draft_history ORDER BY rowid DESC LIMIT 20)`).first<{ entries: string }>();
+  return Response.json({ entries: JSON.parse(row?.entries ?? '[]') });
+}
+
+export async function writeSharedDraft(database: DraftDatabase, request: Request, author: string) {
   try {
     const body = await boundedBody(request);
     const expected = body?.revision;
@@ -57,9 +68,10 @@ export async function writeSharedDraft(database: DraftDatabase, request: Request
     catch (error) { throw new DraftRequestError(422, error instanceof Error ? error.message : 'Brouillon invalide.'); }
     if (Buffer.byteLength(data) > MAX_DRAFT_BYTES) throw new DraftRequestError(413, 'Brouillon trop volumineux.');
     const revision = randomBytes(32).toString('hex');
+    const now = Date.now();
     const update = expected === null
-      ? database.prepare('INSERT INTO editorial_draft (slot, revision, draft) VALUES (1, ?, ?) ON CONFLICT(slot) DO NOTHING RETURNING revision').bind(revision, data)
-      : database.prepare('UPDATE editorial_draft SET revision = ?, draft = ? WHERE slot = 1 AND revision = ? RETURNING revision').bind(revision, data, expected);
+      ? database.prepare('INSERT INTO editorial_draft (slot, revision, draft, saved_at, saved_by) VALUES (1, ?, ?, ?, ?) ON CONFLICT(slot) DO NOTHING RETURNING revision').bind(revision, data, now, author)
+      : database.prepare('UPDATE editorial_draft SET revision = ?, draft = ?, saved_at = ?, saved_by = ? WHERE slot = 1 AND revision = ? RETURNING revision').bind(revision, data, now, author, expected);
     const saved = await update.first<{ revision: string }>();
     if (!saved) throw new DraftRequestError(409, 'Le brouillon a changé sur un autre poste. Exportez votre travail avant de recharger.');
     return Response.json(saved);

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { editorialCatalog } from './catalogue';
 import { editorialLanguageResponse } from './language-api';
-import { readSharedDraft, writeSharedDraft, type DraftDatabase } from './d1-draft';
+import { readDraftHistory, readSharedDraft, writeSharedDraft, type DraftDatabase } from './d1-draft';
 import { createCloudflareMedia } from './cloudflare-media';
 import { cloudflarePublicationPlan, createCloudflarePublication, readPublicationCommand } from './cloudflare-publication';
 import { codeCommit, createCloudflareBuildJobs, createGitHubBuildDispatch } from './cloudflare-build-jobs';
@@ -133,7 +133,12 @@ async function serve(request: Request, env: Env, context: Context) {
     : publicationRoute && env.TESTV1_PUBLICATION_PLAN ? cloudflarePublicationPlan(env.TESTV1_PUBLICATION_PLAN) : undefined;
   const publication = database && plan && env.TESTV1_PUBLICATION_TOKEN
     ? createCloudflarePublication(database, plan, env.TESTV1_PUBLICATION_TOKEN) : undefined;
-  if (url.pathname === '/api/draft' && request.method === 'PUT' && database) return writeSharedDraft(database, request);
+  if (url.pathname === '/api/draft' && request.method === 'PUT' && database) return writeSharedDraft(database, request, identity.email);
+  if (request.method === 'GET' && database) {
+    if (url.pathname === '/api/draft/history') return readDraftHistory(database);
+    const previousRevision = /^\/api\/draft\/history\/([a-f0-9]{64})$/.exec(url.pathname)?.[1];
+    if (previousRevision) return readDraftHistory(database, previousRevision);
+  }
   if (publication && url.pathname === '/api/activate' && request.method === 'POST') return publication.activate(request);
   if (mediaStore && url.pathname === '/api/media' && request.method === 'POST') {
     return mediaStore.upload(request, url.searchParams.get('kind'), url.searchParams.get('repair') === '1');

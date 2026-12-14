@@ -11,11 +11,13 @@ const session = (email: string) => ({ access: { getIdentity: async () => ({ emai
 const alice = session('first@example.test');
 const bob = session('second@example.test');
 const migration = readFileSync(new URL('../tools/editorial/d1/0001_draft.sql', import.meta.url), 'utf8');
+const historyMigration = readFileSync(new URL('../tools/editorial/d1/0007_draft_history.sql', import.meta.url), 'utf8');
 
 test('only authorized sessions can read and write the shared draft, with atomic revision checks', async () => {
   const sqlite = new DatabaseSync(':memory:');
   try {
     sqlite.exec(migration);
+    sqlite.exec(historyMigration);
     const database = { prepare(query: string) {
       const statement = sqlite.prepare(query);
       return {
@@ -50,5 +52,23 @@ test('only authorized sessions can read and write the shared draft, with atomic 
     assert.equal((await save('Révision périmée', saved.revision)).status, 409);
     assert.deepEqual(await (await studio(bob)).json().then(({ revision, draft }) => ({ revision, draft })),
       { revision: current.revision, draft: current.draft });
+    const historyUrl = `${origin}/api/draft/history`;
+    assert.equal((await workshop.fetch(new Request(historyUrl), env, {})).status, 403);
+    const history = await workshop.fetch(new Request(historyUrl), env, alice);
+    assert.equal(history.headers.get('Cache-Control'), 'private, no-store');
+    const { entries } = await history.json();
+    assert.deepEqual(entries.map(({ revision }: { revision: string }) => revision), [current.revision, saved.revision]);
+    assert.equal(entries[0].author, current.draft.stations.at(-1).title.endsWith('A') ? 'first@example.test' : 'second@example.test');
+    assert(Number.isSafeInteger(entries[0].savedAt));
+    const previous = await workshop.fetch(new Request(`${historyUrl}/${saved.revision}`), env, bob);
+    assert.deepEqual(await previous.json(), saved.draft);
+    let revision = current.revision;
+    for (let index = 0; index < 21; index++) {
+      const response = await save(`Sauvegarde ${index}`, revision);
+      assert.equal(response.status, 200);
+      revision = (await response.json()).revision;
+    }
+    assert.equal(sqlite.prepare('SELECT count(*) AS count FROM editorial_draft_history').get()?.count, 20);
+    assert.equal((await workshop.fetch(new Request(`${historyUrl}/${saved.revision}`), env, alice)).status, 404);
   } finally { sqlite.close(); }
 });
