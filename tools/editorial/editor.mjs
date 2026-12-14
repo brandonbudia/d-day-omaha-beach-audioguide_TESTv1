@@ -430,7 +430,7 @@ function downloadDraft(content, name) {
 
 $('export').addEventListener('click', () => {
   try {
-    if (hasUnsavedEdits()) throw new Error('Enregistrez la station avant d’exporter le brouillon.');
+    if (hasUnsavedEdits() || languages.dirty()) throw new Error('Enregistrez la station ou son contenu par langue avant d’exporter le brouillon.');
     const content = JSON.stringify(validateDraft(draft, catalog), null, 2);
     downloadDraft(content, 'd-day-omaha-brouillon.json');
     status('Brouillon exporté. Transmettez les fichiers médias proposés séparément pour revue.');
@@ -569,7 +569,10 @@ $('retry-draft').addEventListener('click', () => {
   persistDraft();
 });
 $('persist-draft').addEventListener('click', () => {
-  if (hasUnsavedEdits()) { publishStatus('Enregistrez d’abord la station en cours.', true); return; }
+  if (hasUnsavedEdits() || languages.dirty()) {
+    publishStatus('Enregistrez la station ou son contenu par langue avant d’enregistrer le brouillon.', true);
+    return;
+  }
   persistDraft();
 });
 $('reload-draft').addEventListener('click', () => {

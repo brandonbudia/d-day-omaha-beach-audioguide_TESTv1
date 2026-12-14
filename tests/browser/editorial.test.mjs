@@ -20,7 +20,7 @@ async function capture(tab, name) {
   await writeFile(join(process.env.EDITORIAL_CAPTURE_DIR, name + '.webp'), Buffer.from(data, 'base64'));
 }
 
-test('the workshop retries a draft save after connectivity returns', async (context) => {
+test('the workshop retries a draft save and protects unsaved transcript edits', async (context) => {
   const temp = await realpath(tmpdir());
   const directory = await mkdtemp(join(temp, 'dday-browser-editorial-retry-'));
   context.after(async () => {
@@ -50,6 +50,14 @@ test('the workshop retries a draft save after connectivity returns', async (cont
       document.getElementById('storage-status').textContent.includes('Brouillon enregistré'));
     await tab.reload();
     await tab.waitFor((title) => document.querySelector('input[name="title"]').value === title, title);
+
+    await tab.click('#language-panel > summary');
+    await tab.click('#transcript-add');
+    await tab.click('#export');
+    await tab.waitFor(() => document.getElementById('status').textContent.includes('contenu par langue avant d’exporter'));
+    await tab.click('#publication > summary');
+    await tab.click('#persist-draft');
+    await tab.waitFor(() => document.getElementById('publication-status').textContent.includes('contenu par langue avant d’enregistrer'));
   } finally { await browser.close(); }
 });
 
