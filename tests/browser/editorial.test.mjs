@@ -20,6 +20,39 @@ async function capture(tab, name) {
   await writeFile(join(process.env.EDITORIAL_CAPTURE_DIR, name + '.webp'), Buffer.from(data, 'base64'));
 }
 
+test('the workshop retries a draft save after connectivity returns', async (context) => {
+  const temp = await realpath(tmpdir());
+  const directory = await mkdtemp(join(temp, 'dday-browser-editorial-retry-'));
+  context.after(async () => {
+    const owned = await realpath(directory);
+    assert.equal(dirname(owned), temp);
+    assert(basename(owned).startsWith('dday-browser-editorial-retry-'));
+    await rm(owned, { recursive: true, maxRetries: 3 });
+  });
+  const server = await startEditorialServer(0, { workspaceDirectory: join(directory, 'workspace'), codeRevision: 'fixture' });
+  context.after(() => server.close());
+  const browser = await launchChrome({ profile: join(directory, 'chrome-profile'), origin: server.origin });
+  try {
+    const tab = await browser.openTab();
+    await tab.navigate();
+    await tab.waitFor(() => document.querySelectorAll('#stations button').length === 22);
+    await tab.evaluate(() => document.querySelector('input[name="title"]').select());
+    const title = 'Station de recette sauvegardée après coupure';
+    await tab.send('Input.insertText', { text: title });
+    await tab.offline(true);
+    await tab.click('#save');
+    await tab.waitFor(() => !document.getElementById('retry-draft').hidden);
+    assert.equal(await tab.evaluate(() => document.getElementById('status').hasAttribute('data-error')), true);
+    assert.equal(await tab.evaluate(() => document.querySelector('input[name="title"]').value), title);
+    await tab.offline(false);
+    await tab.click('#retry-draft');
+    await tab.waitFor(() => document.getElementById('retry-draft').hidden &&
+      document.getElementById('storage-status').textContent.includes('Brouillon enregistré'));
+    await tab.reload();
+    await tab.waitFor((title) => document.querySelector('input[name="title"]').value === title, title);
+  } finally { await browser.close(); }
+});
+
 test('the editorial workshop edits, archives and transfers a draft with the original catalogue intact', async (context) => {
   const temp = await realpath(tmpdir());
   const directory = await mkdtemp(join(temp, 'dday-browser-editorial-'));

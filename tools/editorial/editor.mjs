@@ -67,12 +67,16 @@ function persistDraft() {
       if (snapshot === draft) {
         localChanges = false;
         status(`Brouillon enregistré ${storagePlace()}.`);
+        $('storage-status').textContent = `Brouillon enregistré ${storagePlace()}.`;
       }
-      $('storage-status').textContent = `Brouillon enregistré ${storagePlace()}.`;
     } catch (error) {
       if (error.status === 409) conflict = true;
-      $('storage-status').textContent = error.message;
-      if (snapshot === draft) status(error.message, true);
+      if (snapshot === draft) {
+        const message = error instanceof TypeError ?
+          'Sauvegarde non confirmée. Vérifiez la connexion, puis réessayez ou exportez le brouillon.' : error.message;
+        $('storage-status').textContent = message;
+        status(message, true);
+      }
     } finally {
       pendingSaves--;
       renderPublication();
@@ -495,6 +499,7 @@ function renderPublication() {
   $('reload-draft').hidden = !conflict;
   $('reload-draft').disabled = busy;
   $('persist-draft').disabled = busy || conflict;
+  $('retry-draft').hidden = !localChanges || busy || conflict;
   $('validate-draft').disabled = busy || !studio.revision || localChanges || conflict;
   $('prepare-release').disabled = $('validate-draft').disabled || (studio.canBuild && pendingPublication);
   $('version-list').disabled = busy || !$('version-list').options.length;
@@ -557,6 +562,12 @@ async function publicationAction(work) {
 }
 
 $('version-list').addEventListener('change', () => { $('preview-link').hidden = true; renderPublication(); });
+$('retry-draft').addEventListener('click', () => {
+  if (!localChanges || pendingSaves || publicationBusy || conflict) return;
+  status('Nouvelle tentative de sauvegarde…');
+  $('status').focus();
+  persistDraft();
+});
 $('persist-draft').addEventListener('click', () => {
   if (hasUnsavedEdits()) { publishStatus('Enregistrez d’abord la station en cours.', true); return; }
   persistDraft();
