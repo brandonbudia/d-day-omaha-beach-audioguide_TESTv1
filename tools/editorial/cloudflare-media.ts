@@ -76,7 +76,7 @@ export function createCloudflareMedia(database: DraftDatabase, url: string, key:
   }
 
   return {
-    async upload(request: Request, kind: string | null) {
+    async upload(request: Request, kind: string | null, repair = false) {
       try {
         if (kind !== 'image' && kind !== 'audio') throw new MediaRequestError(422, 'Type de média invalide.');
         if (request.headers.get('Content-Type') !== 'application/octet-stream') throw new MediaRequestError(415, 'Un fichier binaire est attendu.');
@@ -95,7 +95,7 @@ export function createCloudflareMedia(database: DraftDatabase, url: string, key:
           .bind(media.sha256, media.mime, media.bytes, media.bytes, bytesBudget).first<StoredMedia>() ?? await lookup(media.sha256);
         if (!reserved) throw new MediaRequestError(429, 'Le quota de stockage privé TESTv1 est atteint.');
         if (reserved.bytes !== media.bytes || reserved.mime !== media.mime) throw new MediaRequestError(409, 'Métadonnées incompatibles pour ce média.');
-        if (reserved.ready) return Response.json(media);
+        if (reserved.ready && !repair) return Response.json(media);
 
         const path = objectPath(media.mime, media.sha256);
         const saved = await upstream(path, { method: 'POST', headers: { 'Content-Type': media.mime, 'x-upsert': 'false' }, body: content });

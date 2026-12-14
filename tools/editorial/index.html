@@ -64,6 +64,26 @@
         <p id="publication-job" class="muted" role="status" hidden></p>
         <ul id="publication-report" hidden></ul>
       </details>
+      <details class="publication" id="backup" hidden>
+        <summary>Sauvegarde et récupération du brouillon</summary>
+        <div class="publication-grid">
+          <section aria-labelledby="backup-export-title">
+            <h2 id="backup-export-title">Sauvegarder le brouillon et ses médias</h2>
+            <p class="muted">Conservez le manifeste et tous les lots. Ils contiennent les textes, les transcriptions et les fichiers importés dans le brouillon. Le catalogue historique et les versions publiées sont conservés séparément.</p>
+            <button type="button" id="backup-create">Préparer les fichiers de sauvegarde</button>
+            <ul id="backup-parts"></ul>
+          </section>
+          <section aria-labelledby="backup-restore-title">
+            <h2 id="backup-restore-title">Vérifier et restaurer</h2>
+            <label>Fichiers de la sauvegarde à ouvrir<input id="backup-source" type="file" accept=".json,.dday-media" multiple></label>
+            <p id="backup-preview" class="muted"></p>
+            <label>Fichiers de la sauvegarde du brouillon actuel<input id="backup-safety" type="file" accept=".json,.dday-media" multiple></label>
+            <p id="backup-safety-result" class="muted"></p>
+            <button type="button" id="backup-apply" disabled>Restaurer dans le brouillon</button>
+          </section>
+        </div>
+        <p id="backup-status" role="status" aria-live="polite"></p>
+      </details>
       <aside class="catalog" id="catalog" hidden aria-labelledby="catalog-title">
         <div class="section-title">
           <h2 id="catalog-title">Stations</h2>

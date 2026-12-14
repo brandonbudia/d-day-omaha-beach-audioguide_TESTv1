@@ -1,6 +1,7 @@
 import { addStation, createDraft, LANGUAGES, MAX_DRAFT_BYTES, moveStation, STATION_FIELDS, summarizeDraft, validateDraft } from './draft.mjs';
 import { inspectMedia } from './media.mjs';
 import { setupLanguageEditor } from './language-editor.mjs';
+import { setupBackupEditor } from './backup-editor.mjs';
 
 const $ = (id) => document.getElementById(id);
 const form = $('station-form');
@@ -375,7 +376,7 @@ $('media-form').addEventListener('submit', async (event) => {
   finally { submit.disabled = false; }
 });
 
-async function uploadMedia(file, kind) {
+async function uploadMedia(file, kind, repair = false) {
   if (studio?.remote) {
     const ticket = await api('media/upload', 'POST', { name: file.name, bytes: file.size, kind });
     const response = await fetch(ticket.url, {
@@ -385,7 +386,7 @@ async function uploadMedia(file, kind) {
     if (!response.ok) throw new Error('Le transfert vers le stockage privé a échoué.');
     return await api('media/finish', 'POST', { id: ticket.id });
   }
-  const response = await fetch('/api/media?kind=' + kind, {
+  const response = await fetch('/api/media?kind=' + kind + (repair ? '&repair=1' : ''), {
     method: 'POST', body: file,
     ...(cloudflareVisitorUrl && { redirect: 'manual' }),
     headers: { 'Content-Type': 'application/octet-stream', 'X-Editorial-File': encodeURIComponent(file.name) },
@@ -396,6 +397,48 @@ async function uploadMedia(file, kind) {
   return result;
 }
 
+function getBackupSnapshot() {
+  if (!studio?.revision || !hasMediaStore()) throw new Error('Enregistrez d’abord le brouillon partagé.');
+  if (pendingSaves || publicationBusy || localChanges || conflict || hasUnsavedEdits() || languages.dirty()) {
+    throw new Error('Enregistrez les modifications en cours avant de traiter une sauvegarde.');
+  }
+  return { draft, catalog, revision: studio.revision };
+}
+
+const backup = setupBackupEditor({
+  getSnapshot: getBackupSnapshot,
+  async readMedia(item) {
+    const response = await fetch('/api/media/' + item.sha256, { cache: 'no-store', redirect: 'manual' });
+    if (response.status !== 200 || response.headers.get('Content-Type')?.split(';')[0] !== item.mime) {
+      throw new Error(`Le média « ${item.name} » est indisponible. Réessayez avant de considérer le lot comme sauvegardé.`);
+    }
+    return response.blob();
+  },
+  async restore(target, current, report) {
+    const workspace = $('workspace');
+    const locked = [workspace.previousElementSibling, ...[...workspace.children].filter((element) => element !== backup.panel)];
+    const previous = locked.map((element) => element.inert);
+    locked.forEach((element) => { element.inert = true; });
+    try {
+      if ((await api('studio')).revision !== current.revision) throw new Error('Un autre poste a enregistré un brouillon plus récent. Rechargez et préparez une nouvelle sauvegarde de sécurité.');
+      for (const [index, { item, blob }] of target.media.entries()) {
+        report(`Restauration et contrôle du média ${index + 1}/${target.media.length}…`);
+        const restored = await uploadMedia(new File([blob], item.name, { type: item.mime }), item.kind, Boolean(studio.cloudflareSharedDrafts));
+        if (restored.sha256 !== item.sha256) throw new Error(`Le média « ${item.name} » n’a pas pu être rétabli à l’identique.`);
+      }
+      const { revision } = await api('draft', 'PUT', { draft: target.draft, revision: current.revision });
+      studio.revision = revision;
+      draft = target.draft;
+      selected = draft.stations.find((station) => !station.archived)?.id;
+      archived = false;
+      $('search').value = '';
+      $('storage-status').textContent = `Brouillon restauré et enregistré ${storagePlace()}.`;
+      render();
+      languages.refresh(true);
+    } finally { locked.forEach((element, index) => { element.inert = previous[index]; }); }
+  },
+});
+
 $('import').addEventListener('click', () => $('draft-file').click());
 $('draft-file').addEventListener('change', async (event) => {
   const file = event.currentTarget.files[0];
@@ -404,6 +447,10 @@ $('draft-file').addEventListener('change', async (event) => {
   try {
     if (file.size > MAX_DRAFT_BYTES) throw new Error('Le fichier de brouillon dépasse 1 Mio.');
     const next = validateDraft(JSON.parse(await file.text()), catalog);
+    if (studio?.cloudflareSharedDrafts && studio.revision && !backup.hasSafetyBackup(getBackupSnapshot())) {
+      backup.panel.open = true;
+      throw new Error('Vérifiez la sauvegarde du brouillon actuel dans « Sauvegarde et récupération » avant de le remplacer.');
+    }
     if (JSON.stringify(draft) !== JSON.stringify(createDraft(catalog)) &&
         !window.confirm('Ouvrir ce fichier remplacera le brouillon de cet atelier. Continuer ?')) return;
     for (const link of proposals.values()) URL.revokeObjectURL(link);
@@ -787,6 +834,7 @@ try {
       if (saved) draft = validateDraft(JSON.parse(saved), catalog);
     } catch { status('Le brouillon local n’a pas pu être relu. Vous pouvez ouvrir un fichier exporté.', true); }
   }
+  backup.panel.hidden = !hasMediaStore() || !!studio.remote;
   selected = draft.stations.find((station) => !station.archived)?.id;
   $('audio-language').replaceChildren(...LANGUAGES.map((id) => new Option(languageNames.of(id), id)));
   $('catalog').hidden = false;

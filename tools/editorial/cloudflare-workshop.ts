@@ -11,7 +11,7 @@ import type { EditorialDraft } from './releases';
 
 const workshopOrigin = 'https://dday-editorial-testv1.brandonbudia19.workers.dev';
 const visitorOrigin = 'https://dday-audioguide-testv1.brandonbudia19.workers.dev';
-const files = new Set(['/index.html', '/editor.css', '/editor.mjs', '/draft.mjs', '/media.mjs', '/language-editor.mjs']);
+const files = new Set(['/index.html', '/editor.css', '/editor.mjs', '/draft.mjs', '/media.mjs', '/language-editor.mjs', '/backup.mjs', '/backup-editor.mjs']);
 const media = new Set(editorialCatalog.stations.flatMap((station) => [
   station.imageUrl, ...station.photos.map((photo) => photo.url),
   ...station.audio.filter((audio) => audio.status !== 'unavailable').flatMap(({ url }) => [url, url.split('?')[0]]),
@@ -135,7 +135,9 @@ async function serve(request: Request, env: Env, context: Context) {
     ? createCloudflarePublication(database, plan, env.TESTV1_PUBLICATION_TOKEN) : undefined;
   if (url.pathname === '/api/draft' && request.method === 'PUT' && database) return writeSharedDraft(database, request);
   if (publication && url.pathname === '/api/activate' && request.method === 'POST') return publication.activate(request);
-  if (mediaStore && url.pathname === '/api/media' && request.method === 'POST') return mediaStore.upload(request, url.searchParams.get('kind'));
+  if (mediaStore && url.pathname === '/api/media' && request.method === 'POST') {
+    return mediaStore.upload(request, url.searchParams.get('kind'), url.searchParams.get('repair') === '1');
+  }
   const mediaHash = /^\/api\/media\/([a-f0-9]{64})$/.exec(url.pathname)?.[1];
   if (mediaStore && mediaHash && (request.method === 'GET' || head)) {
     return await mediaStore.read(mediaHash, head ? 'HEAD' : 'GET', request.headers.get('Range')) ?? reply(404, 'Média introuvable.');

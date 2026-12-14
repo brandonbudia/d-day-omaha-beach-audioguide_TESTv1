@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, realpath, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import { PNG } from 'pngjs';
 import { startEditorialServer } from '../../tools/editorial/serve.ts';
+import { createDraft } from '../../tools/editorial/draft.mjs';
 import { launchChrome, until } from './chrome.mjs';
 
-async function selectFile(tab, selector, path) {
+async function selectFile(tab, selector, ...files) {
   const { root } = await tab.send('DOM.getDocument');
   const { nodeId } = await tab.send('DOM.querySelector', { nodeId: root.nodeId, selector });
   assert(nodeId);
-  await tab.send('DOM.setFileInputFiles', { nodeId, files: [path] });
+  await tab.send('DOM.setFileInputFiles', { nodeId, files });
 }
 
 async function capture(tab, name) {
@@ -59,6 +60,79 @@ test('the workshop retries a draft save and protects unsaved transcript edits', 
     await tab.click('#persist-draft');
     await tab.waitFor(() => document.getElementById('publication-status').textContent.includes('contenu par langue avant d’enregistrer'));
   } finally { await browser.close(); }
+});
+
+test('the workshop restores a verified backup and a missing binary only after checking a safety backup', async () => {
+  const temp = await realpath(tmpdir());
+  const directory = await mkdtemp(join(temp, 'dday-browser-editorial-backup-'));
+  const workspace = join(directory, 'workspace');
+  let server, browser;
+  try {
+    server = await startEditorialServer(0, { workspaceDirectory: workspace, codeRevision: 'fixture' });
+    const api = (path, options) => fetch(server.origin + path, options);
+    const catalog = await (await api('/catalog.json')).json();
+    const image = new PNG({ width: 4, height: 4 });
+    image.data.fill(192);
+    const png = PNG.sync.write(image);
+    const uploaded = await api('/api/media?kind=image', { method: 'POST', body: png, headers: {
+      Origin: server.origin, 'Content-Type': 'application/octet-stream', 'X-Editorial-File': 'fixture.png',
+    } });
+    assert.equal(uploaded.status, 200);
+    const media = await uploaded.json();
+    const draft = createDraft(catalog);
+    draft.stations[0].title = 'Avant la coupure de stockage';
+    draft.stations[0].media.push({ ...media, kind: 'image', language: null, credit: 'Recette' });
+    const original = await api('/api/draft', { method: 'PUT', headers: { Origin: server.origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ draft, revision: null }) });
+    assert.equal(original.status, 200);
+    const browserOptions = { profile: join(directory, 'chrome-profile'), origin: server.origin, install: () => { window.confirm = () => true; } };
+    browser = await launchChrome(browserOptions);
+    const tab = await browser.openTab();
+    await tab.navigate();
+    await tab.waitFor(() => !document.getElementById('backup').hidden);
+    await tab.send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: directory });
+    await tab.click('#backup > summary');
+
+    async function downloadBackup(exclude = []) {
+      await tab.click('#backup-create');
+      await tab.click('#backup-parts button:nth-child(1)', 'Télécharger le manifeste');
+      await tab.click('#backup-parts li:nth-child(2) button');
+      return until(async () => {
+        const files = (await readdir(directory)).filter(name => /\.dday(?:\.json|-media)$/.test(name) && !exclude.includes(name));
+        return files.length === 2 && files;
+      }, 'manifeste et lot enregistrés');
+    }
+
+    const target = await downloadBackup();
+    await tab.evaluate(() => document.querySelector('input[name="title"]').select());
+    await tab.send('Input.insertText', { text: 'Brouillon plus récent' });
+    await tab.click('#save');
+    await tab.waitFor(() => document.getElementById('storage-status').textContent.includes('Brouillon enregistré'));
+    const safety = await downloadBackup(target);
+    await unlink(join(workspace, 'media', media.sha256 + '.png'));
+    assert.equal((await api('/api/media/' + media.sha256)).status, 404);
+    await selectFile(tab, '#backup-source', ...target.map(name => join(directory, name)));
+    await tab.waitFor(() => document.getElementById('backup-preview').textContent.includes('1 médias vérifiés'));
+    assert.equal(await tab.evaluate(() => document.getElementById('backup-apply').disabled), true);
+    await selectFile(tab, '#backup-safety', ...safety.map(name => join(directory, name)));
+    await tab.waitFor(() => !document.getElementById('backup-apply').disabled);
+    await tab.click('#backup-apply');
+    await tab.waitFor(() => document.getElementById('backup-status').textContent.includes('Brouillon restauré'));
+    const studio = await (await api('/api/studio')).json();
+    assert.equal(studio.draft.stations[0].title, draft.stations[0].title);
+    assert.deepEqual(Buffer.from(await (await api('/api/media/' + media.sha256)).arrayBuffer()), png);
+  } finally {
+    try { await browser?.close(); }
+    finally {
+      try { await server?.close(); }
+      finally {
+        const owned = await realpath(directory);
+        assert.equal(dirname(owned), temp);
+        assert(basename(owned).startsWith('dday-browser-editorial-backup-'));
+        await rm(owned, { recursive: true, maxRetries: 3 });
+      }
+    }
+  }
 });
 
 test('the editorial workshop edits, archives and transfers a draft with the original catalogue intact', async (context) => {
