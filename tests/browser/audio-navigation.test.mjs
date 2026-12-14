@@ -52,7 +52,8 @@ test('home and the persistent player keep an in-flight start, then reopen the sa
     await tab.evaluate(() => { void window.__ddayAudioNavigation.release(); });
     const initial = await tab.waitFor(() => {
       const audio = window.__ddayAudioNavigation.audioElements[0];
-      return audio && !audio.paused && audio.currentTime > 0 && audio.webkitAudioDecodedByteCount > 0 &&
+      const slider = document.querySelector('.museum-mini-player-range');
+      return audio && !audio.paused && audio.currentTime > 0 && audio.webkitAudioDecodedByteCount > 0 && slider?.valueAsNumber > 0 &&
         { time: audio.currentTime, bytes: audio.webkitAudioDecodedByteCount };
     });
     await tab.click('.museum-mini-player-open');
