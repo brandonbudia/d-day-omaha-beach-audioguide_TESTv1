@@ -12,6 +12,7 @@ test('museum settings preserve legacy drafts, keep seven independent languages a
   assert.deepEqual(validateDraft(draft, catalog), draft);
   const locales = Object.fromEntries(LANGUAGES.map((language) => [language, { welcomeTitle: `Musée ${language}`, hours: '' }]));
   const checked = validateDraft({ ...draft, museum: { locales, colors: { primary: '#aabbcc' } } }, catalog);
+  assert(checked.museum);
   assert.equal(checked.museum.colors.primary, '#AABBCC');
   for (const language of LANGUAGES) assert.deepEqual(checked.museum.locales[language], { welcomeTitle: `Musée ${language}` });
   assert.deepEqual(validateDraft({ ...draft, museum: { locales: { fr: { name: ' ' } }, colors: { secondary: '' } } }, catalog), draft);

@@ -19,6 +19,8 @@ import { visitorStore } from './visit/visitorStore';
 import { OfflineManager } from './components/OfflineManager';
 import { experienceText as x } from './i18n/experienceLabels';
 import { PracticalHelp } from './components/PracticalHelp';
+import { MuseumFooter, MuseumInformation } from './components/MuseumInformation';
+import { museumInk, museumSettings } from './data/museumContent';
 
 const PlayerPage = React.lazy(() => import('./pages/PlayerPage').then((module) => ({ default: module.PlayerPage })));
 const StopDetailPage = React.lazy(() => import('./pages/StopDetailPage').then((module) => ({ default: module.StopDetailPage })));
@@ -33,6 +35,11 @@ class RouteLoadBoundary extends React.Component<{children: React.ReactNode; fall
   }
 }
 const hasActiveAudio = (state = audioPlayer.getState()) => state.isPlaying || state.isBuffering;
+const { primary, secondary } = museumSettings.colors ?? {};
+const museumPalette = {
+  ...(primary ? { '--museum-custom-primary': primary, '--museum-custom-on-primary': museumInk(primary) } : {}),
+  ...(secondary ? { '--museum-custom-secondary': secondary, '--museum-custom-on-secondary': museumInk(secondary) } : {}),
+} as React.CSSProperties;
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('accueil');
@@ -140,7 +147,8 @@ export default function App() {
   const titles = { accueil: t('nav_home', language), parcours: t('nav_tour', language), arret: `${t('nav_stop', language)} ${selectedStopId}`, lecteur: `${t('nav_player', language)} ${audioStopId}` };
 
   return (
-    <div className="museum-app min-h-screen flex flex-col">
+    <div className="museum-app min-h-screen flex flex-col" style={museumSettings.colors ? museumPalette : undefined}
+      data-museum-primary={primary ? '' : undefined} data-museum-secondary={secondary ? '' : undefined}>
       <a className="museum-skip-link" href="#main-content" onClick={(event) => {
         const main = document.getElementById('main-content');
         if (!main) return;
@@ -156,9 +164,11 @@ export default function App() {
             const url = new URL(location.href);
             if (url.searchParams.has('hl')) { url.searchParams.set('hl', lang); history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`); }
           }} onResumeVisit={resumeLabel ? resume : undefined} resumeLabel={resumeLabel} />
+          <MuseumInformation language={language} />
           <OfflineManager language={language} />
           <PWAInstallAction installation={installation} language={language} onOpenGuide={() => setIsInstallModalOpen(true)} />
           <PracticalHelp language={language} />
+          <MuseumFooter language={language} />
         </div>}
         {activeTab === 'parcours' && <ParcoursPage onSelectStopDetail={(id) => go('arret', id)} onOpenPlayer={() => go('lecteur')} currentLang={language} />}
         {activeTab === 'arret' && <RouteLoadBoundary key="stop-detail" fallback={

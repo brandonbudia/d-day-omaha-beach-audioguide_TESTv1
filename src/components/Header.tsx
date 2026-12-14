@@ -6,6 +6,7 @@ import { audioPlayer } from '../audio/audioStore';
 import { useInterfacePreferences } from '../hooks/useInterfacePreferences';
 import { BrandLogo } from './BrandLogo';
 import { EditorialSignIn } from './EditorialSignIn';
+import { museumSettings } from '../data/museumContent';
 
 interface HeaderProps {
   title: string;
@@ -62,7 +63,9 @@ export const Header: React.FC<HeaderProps> = ({ title, onGoHome }) => {
             }
           }}
         >
-          <BrandLogo wordmark />
+          {museumSettings.media?.logo ? (
+            <img className="museum-custom-logo" src={museumSettings.media.logo.url} alt="" width="44" height="44" />
+          ) : <BrandLogo wordmark />}
         </a>
         <h1 className="museum-header-title">{title}</h1>
         <div className="museum-header-controls">

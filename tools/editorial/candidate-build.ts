@@ -7,18 +7,19 @@ import { build, type Plugin } from 'vite';
 import inventory from '../../src/data/media-catalog.json';
 import { STOPS, type StopData } from '../../src/data/stops';
 import type { MediaResource } from '../../src/data/mediaCatalog';
+import type { MuseumImageSlot, PublishedMuseumSettings } from '../../src/data/museumContent';
 import type { SupportedLanguage } from '../../src/i18n/translations';
 import { formatTime } from '../../src/audio/formatTime';
 import { editorialCatalog } from './catalogue';
-import { validateDraft } from './draft.mjs';
+import { MUSEUM_IMAGE_LIMIT, validateDraft } from './draft.mjs';
 import { inspectMedia } from './media.mjs';
 import { inspectEditorialMp3 } from './audio-duration';
 import { candidateLanguagePlugin } from './candidate-language-plugin';
+import type { EditorialDraft } from './releases';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const publicRoot = resolve(root, 'public');
 const draftModule = 'virtual:editorial-candidate-stations';
-const imageLimit = 5 * 1024 * 1024; // The existing Workbox precache limit.
 const audioLimit = 30 * 1024 * 1024;
 const coverExtensions = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
 const languages = Object.keys(inventory.audio) as SupportedLanguage[];
@@ -57,7 +58,7 @@ interface CandidateOptions {
 }
 
 async function candidateCover(proposal: MediaProposal, mediaPath: CandidateOptions['mediaPath']) {
-  if (proposal.bytes > imageLimit) throw new Error('Une couverture destinée au mode hors connexion ne peut pas dépasser 5 Mio.');
+  if (proposal.bytes > MUSEUM_IMAGE_LIMIT) throw new Error('Une image destinée au mode hors connexion ne peut pas dépasser 5 Mio.');
   const file = await mediaPath(proposal.sha256);
   const size = await stat(file);
   if (!size.isFile() || size.size !== proposal.bytes) throw new Error('La couverture de la version candidate est absente ou de taille incorrecte.');
@@ -109,10 +110,10 @@ function stationRecord(proposal: StationProposal, original: StopData | undefined
 
 function replace(source: string, needle: string, replacement: string) {
   if (!source.includes(needle)) throw new Error(`Le contrat de compilation de la version candidate a changé (${needle}).`);
-  return source.replace(needle, replacement);
+  return source.replace(needle, () => replacement);
 }
 
-function candidateSourcePlugin(records: StopData[], activeIds: string[], catalogue: CandidateCatalogue): Plugin {
+function candidateSourcePlugin(records: StopData[], activeIds: string[], catalogue: CandidateCatalogue, museum: PublishedMuseumSettings): Plugin {
   const allWithActive = '{ STOPS, ACTIVE_STOPS }';
   return {
     name: 'audioguide-editorial-candidate',
@@ -126,6 +127,10 @@ function candidateSourcePlugin(records: StopData[], activeIds: string[], catalog
       const file = relative(root, id).split(sep).join('/');
       if (file === 'src/data/stops.ts') return `export { STOPS, ACTIVE_STOPS } from '${draftModule}';`;
       if (file === 'src/data/media-catalog.json') return JSON.stringify(catalogue);
+      if (file === 'src/data/museumContent.ts') {
+        return replace(source, 'museumSettings: PublishedMuseumSettings = {};',
+          `museumSettings: PublishedMuseumSettings = ${JSON.stringify(museum)};`);
+      }
       if (file === 'src/data/mediaCatalog.ts') {
         const legacyUrl = 'url: `/audio/${language}/stop-${id}.mp3?v=${record.sha256}`';
         return replace(source, legacyUrl, legacyUrl.replace('url: ', 'url: record.editorialPath ?? '));
@@ -252,6 +257,14 @@ export async function buildEditorialCandidate({ outputDirectory, draft, mediaPat
     }
     records.push(stationRecord(proposal, originals.get(proposal.id), cover, frenchAudio));
   }
+  const { media: museumMedia, ...museum } = (validated as EditorialDraft).museum ?? {};
+  const publishedMedia: PublishedMuseumSettings['media'] = {};
+  for (const [slot, proposal] of Object.entries(museumMedia ?? {})) {
+    const image = await candidateCover(proposal, mediaPath);
+    covers.set(image.resource.url, image);
+    publishedMedia[slot as MuseumImageSlot] = { url: image.resource.url, credit: image.credit };
+  }
+  const publishedMuseum = { ...museum, ...(museumMedia ? { media: publishedMedia } : {}) };
   catalogue.shared.push(...Array.from(covers.values(), ({ resource }) => resource));
   const fixtures = fixtureAudio && new Set(fixtureAudio);
   if (fixtures) {
@@ -293,7 +306,7 @@ export async function buildEditorialCandidate({ outputDirectory, draft, mediaPat
   await build({
     root, configLoader: 'runner', logLevel: 'warn',
     build: { outDir: output, emptyOutDir: false, copyPublicDir: false },
-    plugins: [candidateSourcePlugin(records, activeIds, catalogue), languagePlugin],
+    plugins: [candidateSourcePlugin(records, activeIds, catalogue, publishedMuseum), languagePlugin],
   });
   const [html, worker, webManifest] = await Promise.all(['index.html', 'sw.js', 'manifest.json'].map((name) => readFile(resolve(output, name), 'utf8')));
   if (!html.includes('dday-offline-shell-revision') || JSON.parse(webManifest).scope !== '/') throw new Error('Le socle hors connexion généré est incomplet.');

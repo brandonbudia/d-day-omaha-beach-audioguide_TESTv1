@@ -224,6 +224,33 @@ main [class~="text-[12px]"], main [class~="text-[13px]"] { font-size: .875rem; }
 .museum-visit-info strong { display: block; font-size: 1rem; font-weight: 650; }
 .museum-quiet-notice { display: flex; align-items: flex-start; gap: .75rem; padding: .5rem .25rem; color: var(--museum-muted); font-size: .875rem; line-height: 1.6; }
 .museum-quiet-notice svg { flex-shrink: 0; margin-top: .2rem; }
+.museum-custom-logo { display: block; width: clamp(2.25rem, 11vw, 2.75rem); height: 2.75rem; object-fit: contain; }
+.museum-welcome-description { white-space: pre-line; overflow-wrap: anywhere; }
+.museum-welcome .museum-eyebrow, .museum-welcome h2, .museum-welcome .museum-start-visit span { overflow-wrap: anywhere; min-inline-size: 0; }
+.museum-start-visit svg { flex-shrink: 0; }
+.museum-editorial-info, .museum-editorial-footer, .museum-editorial-notice { padding: clamp(.85rem, 3vw, 1.25rem); overflow-wrap: anywhere; }
+.museum-editorial-info h2 { font: 700 1.2rem/1.3 var(--font-serif); }
+.museum-editorial-photo { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; margin-block-start: .7rem; border-radius: var(--museum-radius-control); }
+.museum-editorial-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .9rem 1.3rem; margin-block: .85rem 0; }
+.museum-editorial-details dt, .museum-editorial-footer summary { font-weight: 700; }
+.museum-editorial-details dd, .museum-editorial-notice p, .museum-editorial-footer p { white-space: pre-line; margin: .25rem 0 0; }
+.museum-editorial-links { display: flex; flex-wrap: wrap; gap: .25rem 1rem; margin-block-start: .5rem; }
+.museum-editorial-links a, .museum-editorial-footer summary { display: inline-flex; align-items: center; min-height: 44px; }
+.museum-editorial-links a { text-decoration: underline; text-underline-offset: .15em; color: var(--museum-action); }
+.museum-editorial-footer summary { display: list-item; padding-block: .55rem; cursor: pointer; }
+.museum-editorial-footer img { display: block; inline-size: min(100%, 20rem); block-size: clamp(4rem, 18vw, 7.5rem); object-fit: contain; object-position: left center; }
+.museum-editorial-footer small { display: block; margin-block-start: .55rem; color: var(--museum-muted); }
+@media (forced-colors: none) {
+  html:not(.high-contrast) [data-museum-primary] .museum-editorial-primary {
+    background: var(--museum-custom-primary);
+    color: var(--museum-custom-on-primary);
+  }
+  html:not(.high-contrast) [data-museum-secondary] .museum-editorial-secondary {
+    background: var(--museum-custom-secondary);
+    color: var(--museum-custom-on-secondary);
+  }
+  html:not(.high-contrast) [data-museum-secondary] .museum-editorial-secondary :is(small, svg) { color: inherit; }
+}
 .museum-visitor-help { padding: .5rem clamp(.85rem, 2vw, 1.25rem); }
 .museum-visitor-help summary { display: flex; align-items: center; gap: .65rem; min-height: 44px; color: var(--museum-action); font-weight: 650; }
 .museum-visitor-help summary span { flex: 1; }
