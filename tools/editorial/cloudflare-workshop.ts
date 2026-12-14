@@ -131,8 +131,8 @@ async function serve(request: Request, env: Env, context: Context) {
   const plan = candidate?.public_version && candidate.baseline_version
     ? { baseline: candidate.baseline_version, candidate: candidate.public_version, revision: candidate.revision }
     : publicationRoute && env.TESTV1_PUBLICATION_PLAN ? cloudflarePublicationPlan(env.TESTV1_PUBLICATION_PLAN) : undefined;
-  const publication = database && plan && env.TESTV1_PUBLICATION_TOKEN
-    ? createCloudflarePublication(database, plan, env.TESTV1_PUBLICATION_TOKEN) : undefined;
+  const publication = database && publicationRoute && env.TESTV1_PUBLICATION_TOKEN
+    ? createCloudflarePublication(database, plan ?? null, env.TESTV1_PUBLICATION_TOKEN) : undefined;
   if (url.pathname === '/api/draft' && request.method === 'PUT' && database) return writeSharedDraft(database, request, identity.email);
   if (request.method === 'GET' && database) {
     if (url.pathname === '/api/draft/history') return readDraftHistory(database);
@@ -143,6 +143,7 @@ async function serve(request: Request, env: Env, context: Context) {
   if (mediaStore && url.pathname === '/api/media' && request.method === 'POST') {
     return mediaStore.upload(request, url.searchParams.get('kind'), url.searchParams.get('repair') === '1');
   }
+  if (mediaStore && url.pathname === '/api/media/usage' && request.method === 'GET') return mediaStore.usage();
   const mediaHash = /^\/api\/media\/([a-f0-9]{64})$/.exec(url.pathname)?.[1];
   if (mediaStore && mediaHash && (request.method === 'GET' || head)) {
     return await mediaStore.read(mediaHash, head ? 'HEAD' : 'GET', request.headers.get('Range')) ?? reply(404, 'Média introuvable.');

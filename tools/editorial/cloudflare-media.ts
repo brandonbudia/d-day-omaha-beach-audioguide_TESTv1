@@ -76,6 +76,16 @@ export function createCloudflareMedia(database: DraftDatabase, url: string, key:
   }
 
   return {
+    async usage() {
+      const row = await database.prepare(`SELECT COALESCE(SUM(bytes), 0) AS reservedBytes,
+        COUNT(CASE WHEN ready = 1 THEN 1 END) AS stored,
+        COUNT(CASE WHEN ready = 1 AND sha256 NOT IN (
+          SELECT json_extract(m.value, '$.sha256') FROM editorial_draft d, json_each(d.draft, '$.stations') s, json_each(s.value, '$.media') m
+          WHERE d.slot = 1 AND json_extract(m.value, '$.sha256') IS NOT NULL
+        ) THEN 1 END) AS outsideDraft FROM editorial_media`).first<{ reservedBytes: number; stored: number; outsideDraft: number }>();
+      return Response.json({ reservedBytes: row?.reservedBytes ?? 0, stored: row?.stored ?? 0,
+        outsideDraft: row?.outsideDraft ?? 0, limitBytes: bytesBudget });
+    },
     async upload(request: Request, kind: string | null, repair = false) {
       try {
         if (kind !== 'image' && kind !== 'audio') throw new MediaRequestError(422, 'Type de média invalide.');

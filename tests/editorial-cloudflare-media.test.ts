@@ -13,6 +13,7 @@ test('private uploads need a trusted session and origin, and retries verify and 
   const sqlite = new DatabaseSync(':memory:');
   context.after(() => sqlite.close());
   sqlite.exec(readFileSync(new URL('../tools/editorial/d1/0002_media.sql', import.meta.url), 'utf8'));
+  sqlite.exec(readFileSync(new URL('../tools/editorial/d1/0001_draft.sql', import.meta.url), 'utf8'));
   const database = { prepare(query: string) {
     const statement = sqlite.prepare(query);
     return {
@@ -58,9 +59,11 @@ test('private uploads need a trusted session and origin, and retries verify and 
   const get = (context: Parameters<typeof workshop.fetch>[2] = session) => workshop.fetch(new Request(origin + '/api/media/' + hash, {
     headers: { Range: 'bytes=0-3' },
   }), env, context);
+  const usage = (context: Parameters<typeof workshop.fetch>[2] = session) => workshop.fetch(new Request(origin + '/api/media/usage'), env, context);
   assert.equal((await upload({})).status, 403);
   assert.equal((await upload(session, 'https://other.example.test')).status, 403);
   assert.equal((await get({})).status, 403);
+  assert.equal((await usage({})).status, 403);
   assert.equal(write, 0);
   const disconnected = await upload();
   assert.equal(disconnected.status, 503);
@@ -89,6 +92,10 @@ test('private uploads need a trusted session and origin, and retries verify and 
   assert.equal((await upload(session, origin, true)).status, 200);
   assert.equal((await get()).status, 206);
   assert.equal(sqlite.prepare('SELECT count(*) AS count FROM editorial_media').get()?.count, 1);
+  assert.deepEqual(await (await usage()).json(), { reservedBytes: bytes.length, stored: 1, outsideDraft: 1, limitBytes: 750_000_000 });
+  sqlite.prepare('INSERT INTO editorial_draft (slot, revision, draft) VALUES (1, ?, ?)')
+    .run('a'.repeat(64), JSON.stringify({ stations: [{ media: [{ sha256: hash }] }] }));
+  assert.equal((await (await usage()).json()).outsideDraft, 0);
 
   const reserve = sqlite.prepare('INSERT INTO editorial_media (sha256, mime, bytes) VALUES (?, ?, ?)');
   for (let index = 0; index < 24; index++) reserve.run(index.toString(16).padStart(64, '0'), 'audio/mpeg', 30 * 1024 ** 2);

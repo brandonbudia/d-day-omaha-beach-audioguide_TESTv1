@@ -60,4 +60,9 @@ test('a Cloudflare publication requires the approved draft and current deploymen
   assert.equal((await activate(baseline, candidate, 11)).status, 200);
   assert.deepEqual(changes, [candidate, baseline]);
   assert.equal((await publication.state('b'.repeat(64))).canActivate, false);
+  version = '40000000-0000-4000-8000-000000000000';
+  deployment++;
+  assert.deepEqual(await publication.state(revision), { publicVersion: version });
+  assert.equal((await activate(candidate, baseline, deployment)).status, 409);
+  assert.deepEqual(changes, [candidate, baseline]);
 });

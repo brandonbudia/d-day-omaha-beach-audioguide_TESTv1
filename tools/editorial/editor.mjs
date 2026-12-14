@@ -204,13 +204,14 @@ function renderMedia() {
   const candidate = proposalUrl(selected, proposedAudio);
   const source = candidate ?? (resource?.status !== 'unavailable' ? resource?.url : '');
   const kilobytes = (bytes) => `${Math.round(bytes / 1024).toLocaleString('fr')} Kio`;
-  $('audio-facts').textContent = candidate ? `Aperçu de la proposition · ${proposedAudio.name}` :
+  $('audio-facts').textContent = candidate ? `Aperçu de la proposition · ${proposedAudio.name} · ${kilobytes(proposedAudio.bytes)}` :
     !source ? 'Aucun enregistrement pour cette langue.' :
       `Catalogue · ${resource.status === 'ready' ? 'disponible' : 'à confirmer'} · ${kilobytes(resource.bytes)}`;
   const audio = $('audio-preview');
   if (source && audio.getAttribute('src') !== source) audio.src = source;
   if (!source && audio.hasAttribute('src')) { audio.removeAttribute('src'); audio.load(); }
   audio.hidden = !source;
+  showMediaDuration(candidate ? audio.duration : resource?.durationSeconds);
   $('inspect-audio').hidden = !hasMediaStore() || studio?.cloudflareSharedDrafts || !proposedAudio || !candidate;
   $('inspect-audio-result').textContent = '';
   const item = (content) => {
@@ -250,6 +251,29 @@ function renderMedia() {
     return node;
   }));
 }
+
+function showMediaDuration(seconds) {
+  const label = $('media-duration');
+  label.hidden = !Number.isFinite(seconds) || seconds <= 0;
+  if (label.hidden) return;
+  label.textContent = `Durée · ${Math.floor(seconds / 60)} min ${String(Math.floor(seconds % 60)).padStart(2, '0')} s`;
+}
+
+$('audio-preview').addEventListener('loadedmetadata', (event) => showMediaDuration(event.currentTarget.duration));
+
+$('media-storage-check').addEventListener('click', async (event) => {
+  const button = event.currentTarget;
+  const message = $('media-storage-status');
+  const size = new Intl.NumberFormat('fr', { style: 'unit', unit: 'megabyte', maximumFractionDigits: 1 });
+  button.disabled = true;
+  message.textContent = 'Vérification de la capacité réservée…';
+  try {
+    const { reservedBytes, limitBytes, outsideDraft, stored } = await api('media/usage');
+    const remaining = size.format(Math.max(0, limitBytes - reservedBytes) / 1e6);
+    message.textContent = `${remaining} disponibles dans la limite de l’atelier · ${stored} fichiers enregistrés · ${outsideDraft} hors du brouillon actuel. Ces derniers peuvent appartenir à d’autres versions.`;
+  } catch (error) { message.textContent = error.message; }
+  finally { button.disabled = false; }
+});
 
 function removeProposalUrl(id, proposal) {
   const key = proposalKey(id, proposal);
@@ -689,7 +713,10 @@ function displayVersions(preferred) {
     `${new Date(createdAt).toLocaleString('fr')}${id === activeId ? ' · active' : ''} · ${id.slice(0, 8)}`, id)));
   if (preferred && versions.has(preferred)) $('version-list').value = preferred;
   const active = studio.versions.find(({ id }) => id === studio.active);
-  const activeLabel = studio.cloudflarePublication ? `Version publique TESTv1 · ${activeId.slice(0, 8)}.`
+  $('deployed-version').hidden = !studio.cloudflareSharedDrafts;
+  $('deployed-version').textContent = studio.publicVersion ? `Version actuellement publiée · ${studio.publicVersion.slice(0, 8)}.` :
+    'Version publique non confirmée pour le moment.';
+  const activeLabel = studio.cloudflarePublication ? ''
     : studio.remote ? (studio.publication ? activeId ? `Version publique vérifiée · ${activeId.slice(0, 8)}.` : 'Aucune version publique enregistrée.'
     : studio.canPreview ? 'Aperçu privé disponible. Publication distante à configurer.' : 'Origine d’aperçu privé et publication distante à configurer.') :
     active ? `Version locale active du ${new Date(active.createdAt).toLocaleString('fr')}.` :
@@ -703,6 +730,7 @@ async function refreshVersions(preferred) {
   const newCandidate = remote.previewVersion && remote.previewVersion !== studio.previewVersion &&
     remote.versions?.some(({ id }) => id === remote.previewVersion) ? remote.previewVersion : null;
   studio.active = remote.active;
+  studio.publicVersion = remote.publicVersion;
   studio.versions = remote.versions;
   studio.unreadable = remote.unreadable;
   studio.publication = remote.publication;
@@ -942,6 +970,7 @@ try {
         }
         $('version-tools').hidden = !workspace.cloudflarePublication;
         $('draft-history').hidden = false;
+        $('media-storage').hidden = !workspace.cloudflareMedia;
       }
       displayVersions(workspace.active);
     }

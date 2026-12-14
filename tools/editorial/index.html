@@ -38,6 +38,7 @@
           <section aria-labelledby="draft-state">
             <h2 id="draft-state">Brouillon sur cet ordinateur</h2>
             <p id="storage-status" class="muted" role="status"></p>
+            <p id="deployed-version" class="muted" hidden></p>
             <label class="save-option"><input id="auto-save" type="checkbox"> Enregistrer les champs valides après la saisie</label>
             <div class="transfer">
               <button type="button" id="persist-draft">Enregistrer le brouillon</button>
@@ -151,6 +152,7 @@
               <select id="audio-language"></select>
               <p id="audio-facts" class="muted"></p>
               <audio id="audio-preview" controls preload="none" hidden></audio>
+              <p id="media-duration" class="muted" hidden></p>
               <button type="button" id="inspect-audio" hidden>Vérifier la durée et l’empreinte</button>
               <p id="inspect-audio-result" class="muted" role="status"></p>
               <ul id="credits"></ul>
@@ -165,6 +167,10 @@
             </form>
           </div>
           <ul class="proposed" id="proposed"></ul>
+          <div id="media-storage" hidden>
+            <button type="button" id="media-storage-check">Vérifier l’espace de stockage</button>
+            <p id="media-storage-status" class="muted" role="status"></p>
+          </div>
         </details>
         <details class="media" id="language-readiness">
           <summary>Contenus à compléter par langue</summary>

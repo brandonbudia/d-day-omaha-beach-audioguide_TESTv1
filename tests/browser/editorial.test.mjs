@@ -150,6 +150,51 @@ test('the workshop restores a verified backup and a missing binary only after ch
   }
 });
 
+test('the workshop shows deployed version, private storage and save history in the browser', async () => {
+  const temp = await realpath(tmpdir());
+  const directory = await mkdtemp(join(temp, 'dday-browser-editorial-status-'));
+  let server, browser;
+  try {
+    server = await startEditorialServer(0, { workspaceDirectory: join(directory, 'workspace'), codeRevision: 'fixture' });
+    browser = await launchChrome({ profile: join(directory, 'chrome-profile'), origin: server.origin, width: 390, height: 844,
+      install: () => {
+        const request = window.fetch.bind(window);
+        window.fetch = async (input, options) => {
+          if (input === '/api/studio') {
+            const response = await request(input, options);
+            return Response.json({ ...await response.json(), cloudflareSharedDrafts: true, cloudflareMedia: true,
+              publicVersion: '53034389-b464-4134-9f83-5a0cf7977c2c' });
+          }
+          if (input === '/api/media/usage') return Response.json({ reservedBytes: 15_000_000, limitBytes: 750_000_000, stored: 4, outsideDraft: 2 });
+          if (input === '/api/draft/history') return Response.json({ entries: [{ revision: 'a'.repeat(64), author: 'recette@example.test', savedAt: 1797249600000 }] });
+          return request(input, options);
+        };
+      },
+    });
+    const tab = await browser.openTab();
+    await tab.navigate();
+    await tab.click('#publication > summary');
+    assert.match(await tab.evaluate(() => document.getElementById('deployed-version').textContent), /53034389/);
+    await tab.click('#draft-history > summary');
+    await tab.waitFor(() => document.querySelector('#draft-history-list li')?.textContent.includes('recette@example.test'));
+    await tab.click('#media-panel > summary');
+    await tab.click('#media-storage-check');
+    await tab.waitFor(() => document.getElementById('media-storage-status').textContent.includes('2 hors du brouillon actuel'));
+    assert.equal(await tab.evaluate(() => document.documentElement.scrollWidth === document.documentElement.clientWidth), true);
+  } finally {
+    try { await browser?.close(); }
+    finally {
+      try { await server?.close(); }
+      finally {
+        const owned = await realpath(directory);
+        assert.equal(dirname(owned), temp);
+        assert(basename(owned).startsWith('dday-browser-editorial-status-'));
+        await rm(owned, { recursive: true, maxRetries: 3 });
+      }
+    }
+  }
+});
+
 test('the editorial workshop edits, archives and transfers a draft with the original catalogue intact', async (context) => {
   const temp = await realpath(tmpdir());
   const directory = await mkdtemp(join(temp, 'dday-browser-editorial-'));

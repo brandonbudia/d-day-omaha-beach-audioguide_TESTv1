@@ -35,7 +35,7 @@ export async function readPublicationCommand(request: Request) {
   } finally { await reader.cancel().catch(() => {}); }
 }
 
-export function createCloudflarePublication(database: DraftDatabase, plan: Plan, token: string, transport: typeof fetch = fetch) {
+export function createCloudflarePublication(database: DraftDatabase, plan: Plan | null, token: string, transport: typeof fetch = fetch) {
   async function call<Result>(path: string, body?: unknown): Promise<Result> {
     const response = await transport(api + path, { method: body === undefined ? 'GET' : 'POST', redirect: 'manual',
       headers: { Authorization: 'Bearer ' + token, ...(body !== undefined && { 'Content-Type': 'application/json' }) },
@@ -47,7 +47,8 @@ export function createCloudflarePublication(database: DraftDatabase, plan: Plan,
   }
 
   function selectedVersion(deployment: Deployment) {
-    if (!versionId.test(deployment?.id) || deployment.versions?.length !== 1 || deployment.versions[0].percentage !== 100) {
+    if (!versionId.test(deployment?.id) || deployment.versions?.length !== 1 || deployment.versions[0].percentage !== 100 ||
+        !versionId.test(deployment.versions[0].version_id)) {
       throw new Error('La répartition des versions publiques ne permet pas une bascule sûre.');
     }
     return deployment.versions[0].version_id;
@@ -64,7 +65,7 @@ export function createCloudflarePublication(database: DraftDatabase, plan: Plan,
   return {
     async state(revision: string | null) {
       const { active, generation } = await getDeployment();
-      if (active !== plan.baseline && active !== plan.candidate) throw new Error('La version publique a changé.');
+      if (!plan || active !== plan.baseline && active !== plan.candidate) return { publicVersion: active };
       const { items } = await call<{ items: Version[] }>('/versions');
       const versions = [plan.candidate, plan.baseline].map((id) => {
         const found = items.find((item) => item.id === id);
@@ -72,10 +73,11 @@ export function createCloudflarePublication(database: DraftDatabase, plan: Plan,
         if (!createdAt || !Number.isFinite(Date.parse(createdAt))) throw new Error('Une version est indisponible.');
         return { id, createdAt };
       });
-      return { versions, active, canActivate: active === plan.candidate || revision === plan.revision,
+      return { versions, active, publicVersion: active, canActivate: active === plan.candidate || revision === plan.revision,
         cloudflarePublication: { baseline: plan.baseline, generation } };
     },
     async activate(request: Request) {
+      if (!plan) return conflict('Préparez un nouveau candidat avant de modifier la version publique.');
       let data: { id?: string; active?: string; generation?: string };
       try {
         data = await readPublicationCommand(request);
