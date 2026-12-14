@@ -8,6 +8,30 @@ import { until } from './chrome.mjs';
 import { createHarness } from './harness.mjs';
 import { audioSample, offlineProof, readFrenchPack, recordAudio } from './offline-scenario.mjs';
 
+test('the offline panel compares the remaining download with estimated free space', async () => {
+  const harness = await createHarness();
+  try {
+    await harness.serve(await harness.build('storage-estimate'));
+    const browser = await harness.openBrowser({ install: () => {
+      window.fixtureQuota = 2_000_000;
+      navigator.storage.estimate = async () => ({ usage: 1_000_000, quota: window.fixtureQuota });
+    } });
+    const tab = await browser.openTab();
+    await tab.navigate('/?hl=fr');
+    await tab.waitFor(() => Boolean(document.querySelector('.offline-manager')));
+    await tab.click('.offline-manager summary');
+    await tab.waitFor(() => document.querySelector('.offline-pack-message')?.textContent.includes('insuffisant'));
+    assert.match(await tab.evaluate(() => document.querySelector('.offline-pack-summary').textContent),
+      /Reste à télécharger.+Espace disponible estimé1\s*Mo/u);
+    assert.equal(await tab.evaluate(() => document.querySelector('.offline-download-action').disabled), false);
+
+    await tab.evaluate(() => { window.fixtureQuota = 1_000_000_000; });
+    await tab.click('.offline-actions button:nth-child(2)');
+    await tab.waitFor(() => document.querySelector('.offline-pack-summary').textContent.includes('999') &&
+      !document.querySelector('.offline-pack-message'));
+  } finally { await harness.close(); }
+});
+
 test('fixture pack survives offline tour, native playback and a full Chrome restart', async (context) => {
   const harness = await createHarness();
   let tab;
