@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { addStation, createDraft, moveStation, summarizeDraft, validateDraft } from '../tools/editorial/draft.mjs';
+import { addStation, createDraft, duplicateStation, moveStation, summarizeDraft, validateDraft } from '../tools/editorial/draft.mjs';
 
 const catalog = {
   revision: 'a'.repeat(64),
@@ -19,6 +19,21 @@ test('a draft adds, edits, reorders, archives and restores with stable identitie
   draft.stations[1].archived = false;
   assert.deepEqual(validateDraft(JSON.parse(JSON.stringify(draft)), catalog), draft);
   assert.equal(catalog.stations[0].title, 'Station 01');
+});
+
+test('duplicating an active station keeps the original and allocates an unused identifier', () => {
+  const draft = createDraft(catalog);
+  const source = draft.stations[0];
+  source.translations = { en: { id: '01', language: 'en', status: 'validated', fields: { title: 'Exhibit' } } };
+  source.media = [{ kind: 'audio', language: 'fr', name: 'voice.mp3', mime: 'audio/mpeg', bytes: 42, sha256: 'b'.repeat(64), credit: '' }];
+  draft.stations[1].archived = true;
+  const id = duplicateStation(draft, '01');
+  const copy = draft.stations.at(-1);
+  assert.equal(id, '04');
+  assert.deepEqual(copy.translations.en, { id, language: 'en', status: 'draft', fields: { title: 'Exhibit' } });
+  assert.deepEqual(copy.media, source.media);
+  assert.equal(source.translations.en.status, 'validated');
+  assert.deepEqual(validateDraft(draft, catalog), draft);
 });
 
 test('invalid imports cannot remove identities, change origin or smuggle resource URLs', () => {

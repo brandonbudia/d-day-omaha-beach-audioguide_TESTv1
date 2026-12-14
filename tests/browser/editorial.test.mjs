@@ -121,6 +121,12 @@ test('the workshop restores a verified backup and a missing binary only after ch
     const studio = await (await api('/api/studio')).json();
     assert.equal(studio.draft.stations[0].title, draft.stations[0].title);
     assert.deepEqual(Buffer.from(await (await api('/api/media/' + media.sha256)).arrayBuffer()), png);
+    await tab.click('#duplicate-station');
+    await tab.waitFor(() => document.getElementById('station-number').textContent.includes('Station 23') &&
+      document.getElementById('storage-status').textContent.includes('Brouillon enregistré'));
+    const duplicated = await (await api('/api/studio')).json();
+    assert.deepEqual(duplicated.draft.stations.at(-1).media, draft.stations[0].media);
+    assert.equal(duplicated.draft.stations[0].id, '01');
   } finally {
     try { await browser?.close(); }
     finally {

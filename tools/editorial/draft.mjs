@@ -141,6 +141,25 @@ export function addStation(draft) {
   throw new Error('Tous les identifiants de 01 à 99 sont utilisés.');
 }
 
+export function duplicateStation(draft, sourceId, { copyMedia = true } = {}) {
+  const source = draft.stations.find(({ id, archived }) => id === sourceId && !archived);
+  if (!source) throw new Error('Choisissez une station active à dupliquer.');
+  const id = addStation(draft);
+  const copy = draft.stations.at(-1);
+  for (const field of Object.keys(STATION_FIELDS)) copy[field] = source[field];
+  const suffix = ' (copie)';
+  copy.title = source.title.slice(0, STATION_FIELDS.title - suffix.length) + suffix;
+  if (source.translations) copy.translations = Object.fromEntries(Object.entries(source.translations).map(([lang, entry]) =>
+    [lang, { ...structuredClone(entry), id, status: 'draft' }]));
+  if (copyMedia) {
+    copy.media = structuredClone(source.media);
+    const scripts = Object.entries(source.transcripts ?? {}).filter(([language, entry]) =>
+      copy.media.some((item) => item.kind === 'audio' && item.language === language && item.sha256 === entry.audioSha256));
+    if (scripts.length) copy.transcripts = Object.fromEntries(scripts.map(([language, entry]) => [language, { ...structuredClone(entry), id, review: 'review' }]));
+  }
+  return id;
+}
+
 export function moveStation(draft, id, offset) {
   const position = draft.stations.findIndex((station) => station.id === id && !station.archived);
   if (position === -1 || ![-1, 1].includes(offset)) return false;

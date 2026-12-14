@@ -1,4 +1,4 @@
-import { addStation, createDraft, LANGUAGES, MAX_DRAFT_BYTES, moveStation, STATION_FIELDS, summarizeDraft, validateDraft } from './draft.mjs';
+import { addStation, createDraft, duplicateStation, LANGUAGES, MAX_DRAFT_BYTES, moveStation, STATION_FIELDS, summarizeDraft, validateDraft } from './draft.mjs';
 import { inspectMedia } from './media.mjs';
 import { setupLanguageEditor } from './language-editor.mjs';
 import { setupBackupEditor } from './backup-editor.mjs';
@@ -127,6 +127,7 @@ function render() {
   $('station-number').textContent = `Station ${selected}${!original ? ' · nouvelle' : ''}`;
   $('station-heading').textContent = station.title;
   $('archive').textContent = station.archived ? 'Restaurer' : 'Archiver';
+  $('duplicate-station').disabled = station.archived;
   $('order-label').textContent = station.archived ? 'Station archivée dans le brouillon' : `Position ${index + 1} sur ${active.length}`;
   $('up').disabled = index <= 0;
   $('down').disabled = index < 0 || index >= active.length - 1;
@@ -289,6 +290,19 @@ $('add').addEventListener('click', () => {
     archived = false;
     $('search').value = '';
   }, 'Nouvelle station ajoutée au brouillon.');
+  form.elements.title.focus();
+});
+$('duplicate-station').addEventListener('click', () => {
+  if (!canLeave()) return;
+  const copyMedia = !!hasMediaStore();
+  const mediaMessage = copyMedia ? 'Les médias proposés sont réutilisés. Les fichiers du catalogue d’origine restent attachés à la station source.' :
+    'Importez les médias dans la nouvelle station après la copie.';
+  if (!window.confirm(`Créer une nouvelle station à partir de « ${currentStation().title} » ? ${mediaMessage}`)) return;
+  changeDraft((next) => {
+    selected = duplicateStation(next, selected, { copyMedia });
+    archived = false;
+    $('search').value = '';
+  }, 'Copie créée dans le brouillon. Vérifiez le titre et les contenus par langue.');
   form.elements.title.focus();
 });
 form.addEventListener('input', () => {
