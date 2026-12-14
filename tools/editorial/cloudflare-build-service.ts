@@ -3,6 +3,7 @@ import { createGitHubBuildIdentity } from './github-build-identity';
 import { createCloudflareMedia } from './cloudflare-media';
 import { isVisitorAsset, visitorAssetConfiguration } from './visitor-assets';
 import { editorialCatalog } from './catalogue';
+import { draftMedia } from './draft.mjs';
 import type { DraftDatabase } from './d1-draft';
 import type { EditorialDraft } from './releases';
 import { verifiesPrivateVersion } from './cloudflare-version-preview';
@@ -77,7 +78,7 @@ export async function serveCloudflareBuild(request: Request, env: Environment, v
     const draft: EditorialDraft | null = alignment ? null : JSON.parse(input.draft);
     if (step.startsWith('media/') && request.method === 'GET') {
       const checksum = step.slice(6);
-      const available = alignment ? checksum === alignment.audioSha256 : draft?.stations.some(station => station.media.some(asset => asset.sha256 === checksum));
+      const available = alignment ? checksum === alignment.audioSha256 : draft && draftMedia(draft).some(asset => asset.sha256 === checksum);
       if (!sha256.test(checksum) || !available) return reply({ error: 'Media not in this build' }, 404);
       const file = await createCloudflareMedia(db, storage, key).read(checksum);
       if (!file) return reply({ error: 'Media unavailable' }, 404);

@@ -1,4 +1,4 @@
-import { MAX_DRAFT_BYTES, validateDraft } from './draft.mjs';
+import { draftMedia, MAX_DRAFT_BYTES, validateDraft } from './draft.mjs';
 
 const format = 'dday-editorial-backup';
 const version = 1;
@@ -17,14 +17,12 @@ function partName(key, index) { return `${key}-${index + 1}.dday-media`; }
 
 function mediaParts(draft) {
   const media = new Map();
-  for (const station of draft.stations) {
-    for (const proposal of station.media) {
-      const previous = media.get(proposal.sha256);
-      if (previous && (previous.bytes !== proposal.bytes || previous.mime !== proposal.mime)) {
-        throw new Error('Un même média a des métadonnées contradictoires.');
-      }
-      if (!previous) media.set(proposal.sha256, proposal);
+  for (const proposal of draftMedia(draft)) {
+    const previous = media.get(proposal.sha256);
+    if (previous && (previous.bytes !== proposal.bytes || previous.mime !== proposal.mime)) {
+      throw new Error('Un même média a des métadonnées contradictoires.');
     }
+    if (!previous) media.set(proposal.sha256, proposal);
   }
   const parts = [];
   for (const item of media.values()) {

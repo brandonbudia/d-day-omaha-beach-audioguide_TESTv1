@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { editorialPermission, type EditorialSession, type ResolveEditorialSession } from './access';
-import { MAX_DRAFT_BYTES, validateDraft } from './draft.mjs';
+import { draftMedia, MAX_DRAFT_BYTES, validateDraft } from './draft.mjs';
 import { createEditorialReleases, ReleaseConflict, ReleaseInvalid, type CandidateBuilder, type EditorialDraft } from './releases';
 import { createEditorialWorkspace, EditorialDraftConflict, EditorialWorkspaceBusy } from './workspace';
 import { editorialSessionToken } from './session';
@@ -112,7 +112,7 @@ export async function createEditorialApi({
 
   async function stageRemoteMedia(store: RemoteEditorialWorkspace, draft: EditorialDraft) {
     const staged = new Set<string>();
-    for (const station of draft.stations) for (const proposal of station.media) {
+    for (const proposal of draftMedia(draft)) {
       if (staged.has(proposal.sha256)) continue;
       const response = await store.readMedia(proposal.sha256);
       if (!response?.ok || !response.body) throw new RequestError(422, 'Un média privé référencé par le brouillon est indisponible.');

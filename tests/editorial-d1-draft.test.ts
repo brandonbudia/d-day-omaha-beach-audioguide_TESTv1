@@ -34,7 +34,9 @@ test('only authorized sessions can read and write the shared draft, with atomic 
       addStation(draft);
       draft.stations.at(-1)!.title = title;
       return workshop.fetch(new Request(origin + '/api/draft', { method: 'PUT',
-        headers: { 'Content-Type': 'application/json', Origin: source }, body: JSON.stringify({ draft, revision }) }), env, context);
+        headers: { 'Content-Type': 'application/json', Origin: source }, body: JSON.stringify({
+          draft: { ...draft, museum: { locales: { fr: { name: title } } } }, revision,
+        }) }), env, context);
     };
     assert.equal((await workshop.fetch(new Request(origin + '/api/studio'), env, {})).status, 403);
     assert.equal((await save('Anonyme', null, {})).status, 403);
@@ -45,10 +47,12 @@ test('only authorized sessions can read and write the shared draft, with atomic 
     const saved = await (await studio(bob)).json();
     assert.equal(saved.cloudflareSharedDrafts, true);
     assert.match(saved.draft.stations.at(-1).title, /^(Premier brouillon|Brouillon concurrent)$/);
+    assert.equal(saved.draft.museum.locales.fr.name, saved.draft.stations.at(-1).title);
     const next = await Promise.all([save('Mise à jour A', saved.revision), save('Mise à jour B', saved.revision, bob)]);
     assert.deepEqual(next.map((response) => response.status).sort(), [200, 409]);
     const current = await (await studio()).json();
     assert.notEqual(current.revision, saved.revision);
+    assert.equal(current.draft.museum.locales.fr.name, current.draft.stations.at(-1).title);
     assert.equal((await save('Révision périmée', saved.revision)).status, 409);
     assert.deepEqual(await (await studio(bob)).json().then(({ revision, draft }) => ({ revision, draft })),
       { revision: current.revision, draft: current.draft });

@@ -1,6 +1,15 @@
 export const LANGUAGES = ['fr', 'en', 'de', 'it', 'pl', 'nl', 'es'];
 export const MAX_DRAFT_BYTES = 1024 * 1024;
 export const STATION_FIELDS = { title: 180, subtitle: 400, description: 4000, sector: 140 };
+export const MUSEUM_IMAGE_LIMIT = 5 * 1024 ** 2;
+export const MUSEUM_FIELDS = {
+  name: 140, welcomeTitle: 180, welcomeText: 1200, startLabel: 48, resumeLabel: 48, heroAlt: 180, presentationAlt: 180, footerAlt: 180,
+  hours: 1200, address: 500, contact: 500, practical: 2500, instructions: 2500,
+  announcement: 1200, closure: 1200, legal: 4000, privacy: 4000, footer: 800,
+};
+export const MUSEUM_TONES = ['primary', 'secondary'];
+export const MUSEUM_LINKS = ['website', 'facebook', 'instagram', 'other'];
+export const MUSEUM_IMAGES = ['logo', 'hero', 'presentation', 'footer'];
 const reviewStates = ['draft', 'review', 'validated'];
 const isRecord = (value) => value && typeof value === 'object' && !Array.isArray(value);
 
@@ -27,6 +36,54 @@ function validateMediaList(proposals) {
     slots.add(slot);
     return { kind, language, name: text(name, 255, 'Nom de fichier', true), mime, bytes, sha256, credit: text(credit, 400, 'Crédit', image) };
   });
+}
+
+function optionalFields(input, keys, validate) {
+  if (input === undefined) return undefined;
+  if (!isRecord(input)) throw new Error('Les paramètres du musée sont invalides.');
+  const checked = Object.fromEntries(Object.entries(input).flatMap(([key, value]) => {
+    if (!keys.includes(key)) throw new Error(`Champ de personnalisation inconnu : ${key}.`);
+    const result = validate(value, key);
+    return result ? [[key, result]] : [];
+  }));
+  return Object.keys(checked).length ? checked : undefined;
+}
+
+export function validateMuseum(input) {
+  return optionalFields(input, ['locales', 'colors', 'links', 'media'], (value, group) => {
+    switch (group) {
+      case 'locales':
+        return optionalFields(value, LANGUAGES, (locale) =>
+          optionalFields(locale, Object.keys(MUSEUM_FIELDS), (entry, field) => text(entry, MUSEUM_FIELDS[field], field).trim()));
+      case 'colors':
+        return optionalFields(value, MUSEUM_TONES, (entry) => {
+          if (typeof entry !== 'string' || (entry !== '' && !/^#[a-f0-9]{6}$/i.test(entry))) {
+            throw new Error('Saisissez une couleur au format #RRGGBB ou laissez le champ vide.');
+          }
+          return entry.toUpperCase();
+        });
+      case 'links':
+        return optionalFields(value, MUSEUM_LINKS, (entry) => {
+          const href = text(entry, 500, 'Adresse du lien').trim();
+          if (!href) return '';
+          const url = URL.canParse(href) ? new URL(href) : null;
+          if (url?.protocol !== 'https:' || url.username || url.password) throw new Error('Utilisez une adresse https:// sans identifiants.');
+          return url.href;
+        });
+      case 'media':
+        return optionalFields(value, MUSEUM_IMAGES, (entry) => {
+          const [image] = validateMediaList([entry]);
+          if (image.kind !== 'image' || image.bytes > MUSEUM_IMAGE_LIMIT) {
+            throw new Error('Une image du musée doit peser au plus 5 Mio pour rester disponible hors connexion.');
+          }
+          return image;
+        });
+    }
+  });
+}
+
+export function draftMedia(draft) {
+  return [...draft.stations.flatMap((station) => station.media), ...Object.values(draft.museum?.media ?? {})];
 }
 
 function languageEntries(proposals, parse) {
@@ -127,7 +184,8 @@ export function validateDraft(input, catalog) {
   if (catalog.stations.some(({ id }) => !ids.has(id))) {
     throw new Error('Une station d’origine manque. Utilisez l’archivage pour conserver son identifiant.');
   }
-  return { version: 1, base: input.base, stations };
+  const museum = validateMuseum(input.museum);
+  return { version: 1, base: input.base, stations, ...(museum ? { museum } : {}) };
 }
 
 export function addStation(draft) {
@@ -181,6 +239,6 @@ export function summarizeDraft(draft, catalog) {
         Object.keys(STATION_FIELDS).some((key) => station[key] !== original.get(id)[key]))).map(({ id }) => id),
     archived: draft.stations.filter((station) => station.archived).map(({ id }) => id),
     reordered: retainedOrder.some((id, index) => id !== originalOrder[index]),
-    mediaCount: draft.stations.reduce((count, station) => count + station.media.length, 0),
+    mediaCount: draftMedia(draft).length,
   };
 }

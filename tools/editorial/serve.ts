@@ -22,7 +22,7 @@ const publicDirectory = fileURLToPath(new URL('../../public/', import.meta.url))
 const staticRoutes = new Map([
   ['/', { file: 'index.html', mime: 'text/html; charset=utf-8' }],
   ['/editor.css', { file: 'editor.css', mime: 'text/css; charset=utf-8' }],
-  ...['editor.mjs', 'draft.mjs', 'media.mjs', 'language-editor.mjs', 'backup.mjs', 'backup-editor.mjs'].map((file) => [`/${file}`, { file, mime: 'text/javascript; charset=utf-8' }] as const),
+  ...['editor.mjs', 'draft.mjs', 'media.mjs', 'language-editor.mjs', 'backup.mjs', 'backup-editor.mjs', 'museum-editor.mjs'].map((file) => [`/${file}`, { file, mime: 'text/javascript; charset=utf-8' }] as const),
 ]);
 const connectionRoutes = new Map([
   ['/connexion', { file: 'connection.html', mime: 'text/html; charset=utf-8' }],

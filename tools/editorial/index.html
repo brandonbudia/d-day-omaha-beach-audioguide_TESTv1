@@ -32,6 +32,17 @@
         <p id="status" role="status" aria-live="polite" tabindex="-1"></p>
         <button type="button" id="retry-draft" hidden>Réessayer la sauvegarde</button>
       </div>
+      <details class="publication" id="museum-settings" hidden>
+        <summary>Paramètres du musée</summary>
+        <form>
+          <p class="muted">Laissez un champ vide pour utiliser la valeur par défaut. Les paramètres restent privés jusqu’à la publication du candidat.</p>
+          <div class="form-actions">
+            <button type="submit" class="primary" disabled>Enregistrer les paramètres</button>
+            <button type="button" disabled>Rétablir tous les paramètres par défaut</button>
+          </div>
+          <p role="status" aria-live="polite"></p>
+        </form>
+      </details>
       <details class="publication" id="publication" hidden>
         <summary id="publication-label">Vérification et versions locales</summary>
         <div class="publication-grid">

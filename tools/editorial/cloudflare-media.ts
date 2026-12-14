@@ -81,6 +81,8 @@ export function createCloudflareMedia(database: DraftDatabase, url: string, key:
         COUNT(CASE WHEN ready = 1 THEN 1 END) AS stored,
         COUNT(CASE WHEN ready = 1 AND sha256 NOT IN (
           SELECT json_extract(m.value, '$.sha256') FROM editorial_draft d, json_each(d.draft, '$.stations') s, json_each(s.value, '$.media') m
+          UNION
+          SELECT json_extract(m.value, '$.sha256') FROM editorial_draft d, json_each(d.draft, '$.museum.media') m
           WHERE d.slot = 1 AND json_extract(m.value, '$.sha256') IS NOT NULL
         ) THEN 1 END) AS outsideDraft FROM editorial_media`).first<{ reservedBytes: number; stored: number; outsideDraft: number }>();
       return Response.json({ reservedBytes: row?.reservedBytes ?? 0, stored: row?.stored ?? 0,

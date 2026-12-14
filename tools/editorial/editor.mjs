@@ -2,6 +2,7 @@ import { addStation, createDraft, duplicateStation, LANGUAGES, MAX_DRAFT_BYTES, 
 import { inspectMedia } from './media.mjs';
 import { setupLanguageEditor } from './language-editor.mjs';
 import { setupBackupEditor } from './backup-editor.mjs';
+import { setupMuseumEditor } from './museum-editor.mjs';
 
 const $ = (id) => document.getElementById(id);
 const form = $('station-form');
@@ -11,6 +12,7 @@ const proposals = new Map();
 let catalog, baseline, draft, storageKey, selected;
 let archived = false;
 let studio;
+let museumEditor;
 let cloudflareVisitorUrl;
 let pendingSaves = 0;
 let saveChain = Promise.resolve();
@@ -40,6 +42,10 @@ function hasUnsavedEdits() {
 
 function canLeave() {
   return (!hasUnsavedEdits() || window.confirm('Quitter les modifications non enregistrées de cette station ?')) && languages.askLeave();
+}
+
+function hasPendingInputs() {
+  return hasUnsavedEdits() || languages.dirty() || museumEditor?.dirty();
 }
 
 async function api(path, method = 'GET', value) {
@@ -114,6 +120,7 @@ function changeDraft(change, message) {
 
 function render() {
   renderPublication();
+  museumEditor?.refresh();
   const changes = summarizeDraft(draft, catalog);
   const activeCount = draft.stations.length - changes.archived.length;
   $('summary').textContent = `${activeCount} actives · ${changes.archived.length} archivées · ${changes.created.length} nouvelles · ${changes.edited.length} modifiées · ${changes.mediaCount} média(s) proposé(s)${changes.reordered ? ' · ordre modifié' : ''}. ${sharedDraft() ? 'Brouillon partagé.' : 'Brouillon local.'}`;
@@ -283,7 +290,7 @@ function removeProposalUrl(id, proposal) {
 }
 
 window.addEventListener('beforeunload', (event) => {
-  if (draft && (hasUnsavedEdits() || languages.dirty() || localChanges)) event.preventDefault();
+  if (draft && (hasPendingInputs() || localChanges)) event.preventDefault();
 });
 
 function selectStation(id) {
@@ -502,7 +509,7 @@ async function uploadMedia(file, kind, repair = false) {
 
 function getBackupSnapshot() {
   if (!studio?.revision || !hasMediaStore()) throw new Error('Enregistrez d’abord le brouillon partagé.');
-  if (pendingSaves || publicationBusy || localChanges || conflict || hasUnsavedEdits() || languages.dirty()) {
+  if (pendingSaves || publicationBusy || localChanges || conflict || hasPendingInputs()) {
     throw new Error('Enregistrez les modifications en cours avant de traiter une sauvegarde.');
   }
   return { draft, catalog, revision: studio.revision };
@@ -547,6 +554,10 @@ $('draft-file').addEventListener('change', async (event) => {
   const file = event.currentTarget.files[0];
   event.currentTarget.value = '';
   if (!file || !canLeave()) return;
+  if (museumEditor?.dirty()) {
+    status('Enregistrez les paramètres du musée avant de remplacer le brouillon.', true);
+    return;
+  }
   try {
     if (file.size > MAX_DRAFT_BYTES) throw new Error('Le fichier de brouillon dépasse 1 Mio.');
     const next = validateDraft(JSON.parse(await file.text()), catalog);
@@ -619,6 +630,7 @@ $('draft-history').addEventListener('toggle', (event) => {
 $('export').addEventListener('click', () => {
   try {
     if (hasUnsavedEdits() || languages.dirty()) throw new Error('Enregistrez la station ou son contenu par langue avant d’exporter le brouillon.');
+    if (museumEditor?.dirty()) throw new Error('Enregistrez les paramètres du musée avant d’exporter le brouillon.');
     const content = JSON.stringify(validateDraft(draft, catalog), null, 2);
     downloadDraft(content, 'd-day-omaha-brouillon.json');
     status('Brouillon exporté. Transmettez les fichiers médias proposés séparément pour revue.');
@@ -744,7 +756,7 @@ async function refreshVersions(preferred) {
 }
 
 async function publicationAction(work) {
-  if (hasUnsavedEdits() || languages.dirty()) { publishStatus('Enregistrez la station ou son contenu par langue avant de continuer.', true); return; }
+  if (hasPendingInputs()) { publishStatus('Enregistrez vos modifications dans le brouillon avant de continuer.', true); return; }
   publicationBusy = true;
   $('preview-link').hidden = true;
   renderPublication();
@@ -763,6 +775,10 @@ $('retry-draft').addEventListener('click', () => {
 $('persist-draft').addEventListener('click', () => {
   if (hasUnsavedEdits() || languages.dirty()) {
     publishStatus('Enregistrez la station ou son contenu par langue avant d’enregistrer le brouillon.', true);
+    return;
+  }
+  if (museumEditor?.dirty()) {
+    publishStatus('Enregistrez les paramètres du musée avant d’enregistrer le brouillon.', true);
     return;
   }
   persistDraft();
@@ -784,7 +800,7 @@ $('reload-draft').addEventListener('click', () => {
 });
 
 $('sign-out').addEventListener('click', async () => {
-  if ((hasUnsavedEdits() || languages.dirty() || localChanges || pendingSaves) && !window.confirm('Des saisies peuvent être perdues. Se déconnecter ?')) return;
+  if ((hasPendingInputs() || localChanges || pendingSaves) && !window.confirm('Des saisies peuvent être perdues. Se déconnecter ?')) return;
   if (cloudflareVisitorUrl) {
     const signOut = $('sign-out');
     signOut.disabled = true;
@@ -982,6 +998,22 @@ try {
     } catch { status('Le brouillon local n’a pas pu être relu. Vous pouvez ouvrir un fichier exporté.', true); }
   }
   backup.panel.hidden = !hasMediaStore() || !!studio.remote;
+  const museumPanel = $('museum-settings');
+  museumEditor = setupMuseumEditor({
+    panel: museumPanel,
+    read: () => draft.museum,
+    canUpload: hasMediaStore,
+    upload: (file) => uploadMedia(file, 'image'),
+    save(museum) {
+      if (hasUnsavedEdits() || languages.dirty()) throw new Error('Enregistrez d’abord les modifications de la station.');
+      if (publicationBusy) throw new Error('Attendez la fin de l’opération en cours.');
+      changeDraft((next) => {
+        if (museum) next.museum = museum;
+        else delete next.museum;
+      }, 'Paramètres du musée enregistrés dans le brouillon.');
+    },
+  });
+  museumPanel.hidden = false;
   selected = draft.stations.find((station) => !station.archived)?.id;
   $('audio-language').replaceChildren(...LANGUAGES.map((id) => new Option(languageNames.of(id), id)));
   $('catalog').hidden = false;

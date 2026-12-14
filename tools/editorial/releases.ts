@@ -4,6 +4,7 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, 
 import { dirname, join, resolve } from 'node:path';
 import type { SupportedLanguage } from '../../src/i18n/translations';
 import { getMediaResource } from '../../src/data/mediaCatalog';
+import type { MuseumImageSlot, PublishedMuseumSettings } from '../../src/data/museumContent';
 import { inspectEditorialMp3 } from './audio-duration';
 import { reviewCandidateLanguages, type EditorialLanguageDraft } from './candidate-language-plugin';
 export interface EditorialDraft {
@@ -26,6 +27,9 @@ export interface EditorialDraft {
       credit: string;
     }[];
   })[];
+  museum?: Omit<PublishedMuseumSettings, 'media'> & {
+    media?: Partial<Record<MuseumImageSlot, EditorialDraft['stations'][number]['media'][number]>>;
+  };
 }
 export type MediaPath = (sha256: string) => Promise<string>;
 export type CandidateBuilder = (input: { outputDirectory: string; draft: EditorialDraft; mediaPath: MediaPath; previousOutputDirectory?: string }) => Promise<unknown>;
@@ -172,6 +176,15 @@ export async function createEditorialReleases(directory: string, {
         } catch {
           errors.push(`Station ${station.id} · joignez de nouveau le fichier « ${proposal.name} ». Ses octets vérifiés sont absents ou différents.`);
         }
+      }
+    }
+    for (const proposal of Object.values(draft.museum?.media ?? {})) {
+      try {
+        const stored = await lookupMedia(proposal.sha256);
+        if (!stored || stored.mime !== proposal.mime || stored.bytes !== proposal.bytes ||
+            await hashFile(stored.path) !== proposal.sha256) throw new Error();
+      } catch {
+        errors.push(`Paramètres du musée · les octets vérifiés de « ${proposal.name} » sont absents ou différents.`);
       }
     }
     const languages = reviewCandidateLanguages(draft, (id, language) => audio.get(`${id}:${language}`) ?? getMediaResource(id, language));

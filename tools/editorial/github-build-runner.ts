@@ -9,6 +9,7 @@ import { editorialCatalog } from './catalogue';
 import { buildAudience, buildBranch, buildId, buildRepository, codeCommit } from './cloudflare-build-jobs';
 import { isVisitorAsset, visitorContentTypes } from './visitor-assets';
 import type { EditorialDraft } from './releases';
+import { draftMedia } from './draft.mjs';
 
 const id = process.env.TESTV1_BUILD_ID ?? '';
 const runnerTemp = process.env.RUNNER_TEMP ?? '';
@@ -102,7 +103,7 @@ async function runCandidate(draft: EditorialDraft, workspace: string) {
   process.env.VITE_EDITORIAL_AUTH_READY = 'true';
   process.env.VITE_EDITORIAL_SIGN_IN_URL = 'https://dday-editorial-testv1.brandonbudia19.workers.dev/connexion';
   phase = 'media';
-  for (const { sha256, bytes } of draft.stations.flatMap(station => station.media)) {
+  for (const { sha256, bytes } of draftMedia(draft)) {
     if (!/^[a-f0-9]{64}$/.test(sha256)) throw new Error('Invalid media checksum');
     if (media.has(sha256)) continue;
     const path = join(workspace, sha256);
