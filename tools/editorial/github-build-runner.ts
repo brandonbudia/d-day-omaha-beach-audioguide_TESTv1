@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { buildEditorialCandidate } from './candidate-build';
@@ -9,6 +9,7 @@ import { editorialCatalog } from './catalogue';
 import { buildAudience, buildBranch, buildId, buildRepository, codeCommit } from './cloudflare-build-jobs';
 import { isVisitorAsset, visitorContentTypes } from './visitor-assets';
 import type { EditorialDraft } from './releases';
+import type { StudioPlan } from './studio-jobs';
 import { draftMedia } from './draft.mjs';
 
 const id = process.env.TESTV1_BUILD_ID ?? '';
@@ -36,11 +37,17 @@ async function oidc() {
   return token;
 }
 
-async function broker(step: string, value?: object | FormData) {
+async function broker(step: string, value?: object, fileName?: string) {
   const headers = new Headers({ Authorization: 'Bearer ' + await oidc() });
-  if (value && !(value instanceof FormData)) headers.set('Content-Type', 'application/json');
+  if (value instanceof Blob) {
+    headers.set('Content-Type', 'application/octet-stream');
+    headers.set('X-Editorial-File', encodeURIComponent(fileName ?? ''));
+  } else if (value && !(value instanceof FormData)) {
+    headers.set('Content-Type', 'application/json');
+  }
+  const body = value instanceof Blob || value instanceof FormData ? value : value && JSON.stringify(value);
   const response = await fetch(`${buildAudience}/builds/${id}/${step}`, { method: value ? 'POST' : 'GET', headers,
-    body: value instanceof FormData ? value : value ? JSON.stringify(value) : undefined, redirect: 'error', signal: AbortSignal.timeout(90_000) });
+    body, redirect: 'error', signal: AbortSignal.timeout(90_000) });
   if (!response.ok) {
     const failure = await response.json().catch(() => null) as { code?: unknown } | null;
     const code = typeof failure?.code === 'string' && /^(?:asset-upload-incomplete|public-baseline|private-preview|build-service|cloudflare-http-[1-5]\d\d)$/.test(failure.code)
@@ -95,6 +102,115 @@ async function runAlignment(input: AcousticRequest, workspace: string) {
   const result = reviewAcousticEvidence(input, JSON.parse(await readFile(output, 'utf8')));
   await broker('alignment', result);
   console.log('TESTv1 acoustic proposal stored for review.');
+}
+
+type StudioEngineEntry = {
+  language: string;
+  fields?: Record<string, string>;
+  file?: string;
+  durationSeconds?: number;
+  error?: string;
+};
+const engineLanguages = new Set(['fr', 'en', 'de', 'it', 'es', 'nl', 'pl']);
+const studioErrors = new Set(['engine-failed', 'glossary-mismatch', 'empty-result', 'invalid-output', 'budget-exceeded']);
+const previewLimit = 180_000;
+const trackLimit = 12 * 1024 ** 2;
+
+async function runStudio(plan: StudioPlan, workspace: string) {
+  phase = 'studio-setup';
+  const operation = plan?.operation;
+  if (operation !== 'translate' && operation !== 'preview' && operation !== 'synthesize') {
+    throw new Error('Unsupported studio plan');
+  }
+  const entries = Array.isArray(plan.entries) ? plan.entries : [];
+  if (!entries.length || entries.length > 7 || new Set(entries.map(({ language }) => language)).size !== entries.length ||
+    entries.some(({ language }) => !engineLanguages.has(language)) || (operation === 'preview' && entries.length !== 1)) {
+    throw new Error('Invalid studio selection');
+  }
+
+  const root = resolve('scripts');
+  const script = join(root, 'run-studio-engine.py');
+  const models = join(workspace, 'models');
+  const venv = join(workspace, 'engine');
+  const python = join(venv, 'bin', 'python');
+  const deadline = Date.now() + 14 * 60_000;
+  const deliveryReserve = 150_000;
+  const options = { cwd: workspace, stdio: 'ignore' as const, timeout: 360_000,
+    env: { PATH: process.env.PATH, HF_HOME: join(models, 'cache'), HF_HUB_DISABLE_TELEMETRY: '1',
+      HF_HUB_DISABLE_PROGRESS_BARS: '1', HF_HUB_DISABLE_XET: '1', PYTHONNOUSERSITE: '1',
+      PIP_DISABLE_PIP_VERSION_CHECK: '1', PIP_CONFIG_FILE: '/dev/null', PIP_NO_INPUT: '1' } };
+  const setup = (command: string, arguments_: string[], timeout: number) => {
+    const remaining = deadline - Date.now() - deliveryReserve;
+    if (remaining <= 0) throw new Error('Studio setup budget elapsed');
+    execFileSync(command, arguments_, { ...options, timeout: Math.min(timeout, remaining) });
+  };
+  const install = ['-m', 'pip', 'install', '--no-cache-dir', '--only-binary=:all:'];
+  setup('python3', ['-m', 'venv', venv], 60_000);
+  if (operation === 'translate') {
+    setup(python, [...install, 'torch==2.7.1+cpu', '--index-url', 'https://download.pytorch.org/whl/cpu'], 240_000);
+  }
+  const requirements = join(root, operation === 'translate' ? 'studio-translation-requirements.txt' : 'studio-voice-requirements.txt');
+  setup(python, [...install, '-r', requirements, '--index-url', 'https://pypi.org/simple'], 120_000);
+  setup(python, [script, '--prepare', '--operation', operation, '--models', models], 390_000);
+
+  phase = 'studio-inference';
+  const input = join(workspace, 'request.json');
+  const output = join(workspace, 'result.json');
+  const engineEntries = entries.map((entry) => 'fields' in entry
+    ? { language: entry.language, fields: entry.fields }
+    : { language: entry.language, text: entry.text, voice: entry.voice, speed: entry.speed });
+  await writeFile(input, JSON.stringify({ entries: engineEntries, glossary: plan.glossary }), { flag: 'wx', mode: 0o600 });
+  const seconds = Math.min(300, Math.floor((deadline - Date.now() - deliveryReserve) / 1000));
+  if (seconds < 30) throw new Error('Studio inference budget elapsed');
+  execFileSync(python, [script, '--operation', operation, '--models', models, '--input', input, '--output', output,
+    '--budget-seconds', String(seconds)],
+    { ...options, timeout: (seconds + 30) * 1000, env: { ...options.env, HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1' } });
+
+  phase = 'studio-delivery';
+  if ((await lstat(output)).size > 512 * 1024) throw new Error('Studio output too large');
+  const payload = JSON.parse(await readFile(output, 'utf8')) as { results?: StudioEngineEntry[] };
+  const generated = Array.isArray(payload.results) ? payload.results : [];
+  const results = [];
+  for (const { language } of entries) {
+    const matches = generated.filter((entry) => entry?.language === language);
+    const item = matches.length === 1 ? matches[0] : undefined;
+    if (!item || item.error) {
+      const error = item?.error ?? '';
+      results.push({ language, error: studioErrors.has(error) ? error : 'engine-failed' });
+      continue;
+    }
+    if (operation === 'translate') {
+      if (item.fields && typeof item.fields === 'object' && !Array.isArray(item.fields)) {
+        results.push({ language, fields: item.fields });
+      } else {
+        results.push({ language, error: 'invalid-output' });
+      }
+      continue;
+    }
+    if (Date.now() >= deadline) {
+      results.push({ language, error: 'budget-exceeded' });
+      continue;
+    }
+    const fileName = `studio-${language}.mp3`;
+    const duration = item.durationSeconds;
+    const limit = operation === 'preview' ? previewLimit : trackLimit;
+    const mediaPath = join(workspace, fileName);
+    const stat = item.file === fileName ? await lstat(mediaPath).catch(() => undefined) : undefined;
+    if (!stat?.isFile() || stat.size <= 0 || stat.size > limit || typeof duration !== 'number' ||
+      !Number.isFinite(duration) || duration <= 0 || duration > (operation === 'preview' ? 15 : 600)) {
+      results.push({ language, error: 'invalid-output' });
+      continue;
+    }
+    try {
+      await (await broker(`studio-media/${language}`, new Blob([await readFile(mediaPath)]), fileName)).body?.cancel();
+      results.push({ language, durationSeconds: duration });
+    } catch (error) {
+      if (error instanceof BuildServiceResponseError && [401, 403, 409].includes(error.status)) throw error;
+      results.push({ language, error: 'storage-failed' });
+    }
+  }
+  await broker('studio', { results });
+  console.log('TESTv1 studio proposals stored for review.');
 }
 
 async function runCandidate(draft: EditorialDraft, workspace: string) {
@@ -157,9 +273,10 @@ async function runCandidate(draft: EditorialDraft, workspace: string) {
 let phase = 'claim';
 try {
   const claim = await claimBuild();
-  const input = await claim.json() as { alignment: AcousticRequest } | { draft: EditorialDraft };
+  const input = await claim.json() as { alignment: AcousticRequest } | { draft: EditorialDraft } | { studio: StudioPlan };
   const workspace = await mkdtemp(join(runnerTemp, 'dday-testv1-'));
-  if ('alignment' in input) await runAlignment(input.alignment, workspace);
+  if ('studio' in input) await runStudio(input.studio, workspace);
+  else if ('alignment' in input) await runAlignment(input.alignment, workspace);
   else await runCandidate(input.draft, workspace);
 } catch (error) {
   if (phase !== 'claim') await broker('failed', {}).catch(() => undefined);

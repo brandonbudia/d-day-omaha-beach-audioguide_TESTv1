@@ -1,5 +1,6 @@
 import type { DraftDatabase } from './d1-draft';
 import type { AcousticRequest, AcousticSelection } from './acoustic-alignment';
+import type { StudioSelection } from './studio-jobs';
 
 export const buildRepository = 'brandonbudia/d-day-omaha-beach-audioguide_TESTv1';
 export const buildRepositoryId = '1436951526';
@@ -37,7 +38,10 @@ export function createCloudflareBuildJobs(database: DraftDatabase, now = Date.no
 
   function failExpired() {
     const time = now();
-    return database.prepare(`UPDATE editorial_build SET status = 'failed', updated_at = ? WHERE slot = 1 AND
+    return database.prepare(`UPDATE editorial_build SET status = 'failed', updated_at = ?,
+      draft = CASE WHEN json_extract(alignment_input, '$.studio') = 1 THEN '{}' ELSE draft END,
+      alignment_result = CASE WHEN json_extract(alignment_input, '$.studio') = 1 THEN NULL ELSE alignment_result END
+      WHERE slot = 1 AND
       ((status IN ('queued', 'dispatching') AND run_id IS NULL AND updated_at < ?) OR
        (status IN ${pending} AND updated_at < ?)) RETURNING id`)
       .bind(time, time - dispatchLease, time - buildLease).first<{ id: string }>();
@@ -45,6 +49,31 @@ export function createCloudflareBuildJobs(database: DraftDatabase, now = Date.no
 
   return {
     load, latest, latestReady, active, failExpired,
+    latestStudio(station: string, id?: string) {
+      return database.prepare(`SELECT ${columns}, alignment_input, alignment_result FROM editorial_build
+        WHERE json_extract(alignment_input, '$.studio') = 1 AND json_extract(alignment_input, '$.station') = ?
+          AND (? = '' OR id = ?) ORDER BY created_at DESC, rowid DESC LIMIT 1`).bind(station, id ?? '', id ?? '')
+        .first<EditorialBuild & { alignment_input: string; alignment_result: string | null }>();
+    },
+    async enqueueStudio(revision: string, commit: string, input: StudioSelection) {
+      if (!draftRevision.test(revision) || !codeCommit.test(commit)) return null;
+      await failExpired();
+      const time = now();
+      return database.prepare(`INSERT INTO editorial_build (id, revision, draft, code_sha, status, created_at, updated_at, alignment_input)
+        SELECT ?, revision, draft, ?, 'queued', ?, ?, ? FROM editorial_draft WHERE slot = 1 AND revision = ?
+        ON CONFLICT DO NOTHING RETURNING ${columns}`)
+        .bind(crypto.randomUUID(), commit, time, time, JSON.stringify(input), revision).first<EditorialBuild>();
+    },
+    cancelStudio(station: string, id: string) {
+      return database.prepare(`UPDATE editorial_build SET status = 'failed', draft = '{}', alignment_result = '{"cancelled":true}', updated_at = ?
+        WHERE id = ? AND json_extract(alignment_input, '$.studio') = 1 AND json_extract(alignment_input, '$.station') = ?
+          AND status IN ${pending} RETURNING ${columns}`).bind(now(), id, station).first<EditorialBuild>();
+    },
+    expireStudioPreviews() {
+      return database.prepare(`UPDATE editorial_build SET alignment_result = NULL
+        WHERE json_extract(alignment_input, '$.studio') = 1 AND json_extract(alignment_input, '$.operation') = 'preview'
+          AND updated_at < ? AND alignment_result IS NOT NULL AND status = 'ready' RETURNING id`).bind(now() - 3_600_000).first<{ id: string }>();
+    },
     latestAlignment(selection: AcousticSelection) {
       return database.prepare(`SELECT ${columns}, alignment_input, alignment_result FROM editorial_build
         WHERE json_extract(alignment_input, '$.stationId') = ? AND json_extract(alignment_input, '$.language') = ?
@@ -96,18 +125,32 @@ export function createCloudflareBuildJobs(database: DraftDatabase, now = Date.no
         .first<EditorialBuild & { draft: string; alignment_input: string | null }>();
     },
     async input(id: string, sha: string, runId: number, attempt: number) {
-      return database.prepare(`SELECT draft, alignment_input FROM editorial_build WHERE id = ? AND status = 'running'
+      return database.prepare(`SELECT draft, alignment_input, alignment_result FROM editorial_build WHERE id = ? AND status = 'running'
         AND code_sha = ? AND run_id = ? AND run_attempt = ?`).bind(id, sha, runId, attempt)
-        .first<{ draft: string; alignment_input: string | null }>();
+        .first<{ draft: string; alignment_input: string | null; alignment_result: string | null }>();
     },
     async finishAlignment(id: string, sha: string, runId: number, attempt: number, result: string) {
       return database.prepare(`UPDATE editorial_build SET status = 'ready', alignment_result = ?, updated_at = ?
         WHERE alignment_input IS NOT NULL AND id = ? AND status = 'running' AND code_sha = ? AND run_id = ? AND run_attempt = ?
         RETURNING id`).bind(result, now(), id, sha, runId, attempt).first<{ id: string }>();
     },
+    async finishStudio(id: string, sha: string, runId: number, attempt: number, result: string) {
+      return database.prepare(`UPDATE editorial_build SET status = 'ready', draft = '{}', alignment_result = ?, updated_at = ?
+        WHERE json_extract(alignment_input, '$.studio') = 1 AND id = ? AND status = 'running' AND code_sha = ? AND run_id = ? AND run_attempt = ?
+        RETURNING id`).bind(result, now(), id, sha, runId, attempt).first<{ id: string }>();
+    },
+    stageStudioMedia(id: string, sha: string, runId: number, attempt: number, language: string, upload: string) {
+      return database.prepare(`UPDATE editorial_build SET alignment_result =
+        json_set(COALESCE(alignment_result, '{"uploads":{}}'), ?, json(?)), updated_at = ?
+        WHERE json_extract(alignment_input, '$.studio') = 1 AND id = ? AND status = 'running'
+          AND code_sha = ? AND run_id = ? AND run_attempt = ? RETURNING id`)
+        .bind('$.uploads.' + language, upload, now(), id, sha, runId, attempt).first<{ id: string }>();
+    },
     async finish(id: string, sha: string, runId: number, attempt: number, version: string | null, baseline?: string) {
       if (version !== null && (!buildId.test(version) || (baseline !== undefined && (!buildId.test(baseline) || version === baseline)))) return null;
-      return database.prepare(`UPDATE editorial_build SET status = ?, public_version = NULLIF(?, ''), baseline_version = NULLIF(?, ''), updated_at = ?
+      return database.prepare(`UPDATE editorial_build SET status = ?, public_version = NULLIF(?, ''), baseline_version = NULLIF(?, ''), updated_at = ?,
+        draft = CASE WHEN json_extract(alignment_input, '$.studio') = 1 THEN '{}' ELSE draft END,
+        alignment_result = CASE WHEN json_extract(alignment_input, '$.studio') = 1 THEN NULL ELSE alignment_result END
         WHERE id = ? AND status = 'running' AND code_sha = ? AND run_id = ? AND run_attempt = ?
         AND (? = '' OR alignment_input IS NULL)
         RETURNING ${columns}`).bind(version ? 'ready' : 'failed', version ?? '', baseline ?? '', now(), id, sha, runId, attempt, version ?? '').first<EditorialBuild>();
@@ -139,6 +182,11 @@ export function createGitHubBuildDispatch(token: string, transport: typeof fetch
       if (response.status !== 200) return null;
       const { workflow_run_id: run } = await response.json() as { workflow_run_id?: number };
       return Number.isSafeInteger(run) && run! > 0 ? run! : null;
+    },
+    async cancel(run: number) {
+      if (!Number.isSafeInteger(run) || run <= 0) return false;
+      const response = await github(`/actions/runs/${run}/cancel`, {});
+      return response.status === 202 || response.status === 409;
     },
   };
 }

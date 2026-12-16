@@ -19,7 +19,7 @@ export function privateStorageOrigin(value: string) {
   return url.origin;
 }
 
-async function readBytes(source: Request | Response, limit: number) {
+export async function readBytes(source: Request | Response, limit: number) {
   if (Number(source.headers.get('Content-Length')) > limit) throw new MediaRequestError(413, 'Le fichier proposé est trop volumineux.');
   const reader = source.body?.getReader();
   if (!reader) throw new MediaRequestError(400, 'Le fichier proposé est absent.');
@@ -88,7 +88,7 @@ export function createCloudflareMedia(database: DraftDatabase, url: string, key:
       return Response.json({ reservedBytes: row?.reservedBytes ?? 0, stored: row?.stored ?? 0,
         outsideDraft: row?.outsideDraft ?? 0, limitBytes: bytesBudget });
     },
-    async upload(request: Request, kind: string | null, repair = false) {
+    async upload(request: Request, kind: string | null, repair = false, maximum?: number) {
       try {
         if (kind !== 'image' && kind !== 'audio') throw new MediaRequestError(422, 'Type de média invalide.');
         if (request.headers.get('Content-Type') !== 'application/octet-stream') throw new MediaRequestError(415, 'Un fichier binaire est attendu.');
@@ -96,7 +96,7 @@ export function createCloudflareMedia(database: DraftDatabase, url: string, key:
         try { name = decodeURIComponent(request.headers.get('X-Editorial-File') ?? ''); }
         catch { throw new MediaRequestError(422, 'Nom de fichier invalide.'); }
         if (!name || name.length > 255) throw new MediaRequestError(422, 'Nom de fichier invalide.');
-        const content = await readBytes(request, (kind === 'image' ? 10 : 30) * 1024 ** 2);
+        const content = await readBytes(request, Math.min(maximum ?? Infinity, (kind === 'image' ? 10 : 30) * 1024 ** 2));
         let media;
         try { media = await inspectMedia({ name, size: content.byteLength, arrayBuffer: async () => content.buffer }, kind); }
         catch (error) { throw new MediaRequestError(422, error instanceof Error ? error.message : 'Média invalide.'); }

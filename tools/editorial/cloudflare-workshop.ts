@@ -4,11 +4,13 @@ import { editorialLanguageResponse } from './language-api';
 import { readDraftHistory, readSharedDraft, writeSharedDraft, type DraftDatabase } from './d1-draft';
 import { createCloudflareMedia } from './cloudflare-media';
 import { cloudflarePublicationPlan, createCloudflarePublication, readPublicationCommand } from './cloudflare-publication';
-import { codeCommit, createCloudflareBuildJobs, createGitHubBuildDispatch } from './cloudflare-build-jobs';
+import { buildId, codeCommit, createCloudflareBuildJobs, createGitHubBuildDispatch } from './cloudflare-build-jobs';
 import { verifiesPrivateVersion, versionPreviewUrl } from './cloudflare-version-preview';
 import { acousticReference, acousticSelection, maxAcousticBytes, type AcousticRequest } from './acoustic-alignment';
 import type { EditorialDraft } from './releases';
 import { serveStatisticsAdmin, type StatisticsDatabase } from './statistics';
+import { planStudioJob, studioCapabilities, studioSelection } from './studio-jobs';
+import { readStudioPreview, studioJobView } from './studio-broker';
 
 const workshopOrigin = 'https://dday-editorial-testv1.brandonbudia19.workers.dev';
 const visitorOrigin = 'https://dday-audioguide-testv1.brandonbudia19.workers.dev';
@@ -32,6 +34,7 @@ type Env = {
   TESTV1_PREVIEW_PROTECTED?: string;
   STATISTICS_DB?: StatisticsDatabase;
   STATISTICS_PRIVACY_APPROVED?: string;
+  TESTV1_STUDIO_ENABLED?: string;
 };
 
 export function visitorHomeUrl(value = visitorOrigin) {
@@ -66,7 +69,7 @@ async function serve(request: Request, env: Env, context: Context) {
   catch { return reply(503, 'Vérification de la session indisponible.'); }
   if (typeof identity?.email !== 'string' || !identity.email.trim()) return reply(403, 'Accès TESTv1 refusé.');
 
-  if ((request.method === 'POST' || request.method === 'PUT') && url.pathname.startsWith('/api/') && request.headers.get('Origin') !== url.origin) {
+  if (['POST', 'PUT', 'DELETE'].includes(request.method) && url.pathname.startsWith('/api/') && request.headers.get('Origin') !== url.origin) {
     return Response.json({ error: 'Origine refusée.' }, { status: 403 });
   }
   if (url.pathname === '/api/statistics') {
@@ -76,8 +79,10 @@ async function serve(request: Request, env: Env, context: Context) {
   const mediaStore = database && env.MEDIA_STORAGE_URL && env.MEDIA_STORAGE_KEY
     ? createCloudflareMedia(database, env.MEDIA_STORAGE_URL, env.MEDIA_STORAGE_KEY) : undefined;
   const alignmentRoute = url.pathname === '/api/alignment';
+  const studioPreview = /^\/api\/studio-preview\/([a-f0-9-]{36})\/([a-z]{2})$/.exec(url.pathname);
+  const studioRoute = url.pathname === '/api/studio-job' || !!studioPreview;
   const publicationRoute = ['/api/studio', '/api/activate', '/api/prepare', '/api/preview'].includes(url.pathname);
-  const buildJobs = (publicationRoute || alignmentRoute) && database && env.TESTV1_PUBLICATION_TOKEN && env.TESTV1_PREVIEW_PROTECTED === 'true' &&
+  const buildJobs = (publicationRoute || alignmentRoute || studioRoute) && database && env.TESTV1_PUBLICATION_TOKEN && env.TESTV1_PREVIEW_PROTECTED === 'true' &&
       env.TESTV1_GITHUB_ACTIONS_TOKEN && codeCommit.test(env.TESTV1_WORKFLOW_COMMIT ?? '') ? createCloudflareBuildJobs(database) : undefined;
   async function dispatchBuild(id: string) {
     if (!buildJobs) return false;
@@ -87,6 +92,39 @@ async function serve(request: Request, env: Env, context: Context) {
     if (!await dispatch.verifyRepository().catch(() => false)) return false;
     const run = await dispatch.start(waiting).catch(() => null);
     return Boolean(run && await buildJobs.dispatched(id, run));
+  }
+  if (studioRoute) {
+    const fail = (status: number, error: string) => Response.json({ error }, { status });
+    if (!database || !buildJobs || !mediaStore || env.TESTV1_STUDIO_ENABLED !== 'true') return fail(503, 'Génération distante indisponible.');
+    const station = url.searchParams.get('station') ?? '';
+    if (studioPreview) return readStudioPreview(request, studioPreview[1], station, studioPreview[2], buildJobs);
+    if (request.method === 'GET' || request.method === 'DELETE') {
+      const id = url.searchParams.get('id') ?? undefined;
+      if (!/^\d{2}$/.test(station) || (id && !buildId.test(id)) || (request.method === 'DELETE' && !id)) {
+        return fail(400, 'Identification du traitement invalide.');
+      }
+      if (request.method === 'GET') {
+        await buildJobs.failExpired();
+        await buildJobs.expireStudioPreviews();
+        return Response.json({ job: studioJobView(await buildJobs.latestStudio(station, id)) });
+      }
+      const cancelled = await buildJobs.cancelStudio(station, id!);
+      if (!cancelled) return fail(409, 'Le traitement n’est plus en cours.');
+      if (cancelled.run_id) await createGitHubBuildDispatch(env.TESTV1_GITHUB_ACTIONS_TOKEN!).cancel(cancelled.run_id).catch(() => false);
+      return Response.json({ cancelled: true });
+    }
+    if (request.method !== 'POST') return fail(405, 'Méthode refusée.');
+    const body = await readPublicationCommand(request).catch(() => null);
+    const selection = studioSelection(body);
+    if (!selection) return fail(422, 'Sélection ou réglages du studio invalides.');
+    const { revision, draft } = await readSharedDraft(database) as { revision: string | null; draft: EditorialDraft | null };
+    if (!draft || !revision || body?.revision !== revision) return fail(409, 'Enregistrez le brouillon actuel avant de lancer ce traitement.');
+    if (!await planStudioJob(selection, draft)) return fail(422, 'Renseignez le texte des langues et champs sélectionnés.');
+    await buildJobs.expireStudioPreviews();
+    const job = await buildJobs.enqueueStudio(revision, env.TESTV1_WORKFLOW_COMMIT!, selection);
+    if (!job) return fail(409, 'Un traitement est déjà en cours ou le brouillon a changé.');
+    if (!await dispatchBuild(job.id)) return fail(503, 'Le lancement GitHub Actions n’a pas pu être confirmé.');
+    return Response.json({ job: { id: job.id, status: 'dispatching' } }, { status: 202 });
   }
   if (alignmentRoute) {
     const reject = (status: number, error: string) => Response.json({ error }, { status });
@@ -169,6 +207,7 @@ async function serve(request: Request, env: Env, context: Context) {
     const deployment = shared && publication ? await publication.state(shared.revision).catch(() => undefined) : undefined;
     return reply(200, JSON.stringify({ enabled: !!database, cloudflareDraftScope, visitorUrl: visitorHomeUrl(env.VISITOR_HOME_URL),
       cloudflareStatistics: !!env.STATISTICS_DB,
+      ...(buildJobs && mediaStore && env.TESTV1_STUDIO_ENABLED === 'true' ? { studioCapabilities: studioCapabilities() } : {}),
       ...(shared && { ...shared, cloudflareSharedDrafts: true, cloudflareMedia: !!mediaStore, versions: [], active: null, unreadable: [],
         canBuild: !!buildJobs, canAlign: !!(buildJobs && mediaStore), build: build ?? null, previewVersion: candidate?.public_version ?? null, canPreview: !!candidate,
         canActivate: false, ...deployment }) }),

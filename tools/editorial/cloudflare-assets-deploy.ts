@@ -196,6 +196,7 @@ const metadata = {
         ...(config.vars?.STATISTICS_PRIVACY_APPROVED === 'true' ? [
           { name: 'STATISTICS_PRIVACY_APPROVED', type: 'plain_text', text: 'true' },
         ] : []),
+        ...(config.vars?.TESTV1_STUDIO_ENABLED === 'true' ? [{ name: 'TESTV1_STUDIO_ENABLED', type: 'plain_text', text: 'true' }] : []),
       ],
       keep_assets: false, keep_bindings: ['secret_text'], observability: { enabled: false } }
     : { assets: { jwt: visitorAssets!.jwt, config: visitorAssetConfiguration }, main_module: 'visitor.mjs',

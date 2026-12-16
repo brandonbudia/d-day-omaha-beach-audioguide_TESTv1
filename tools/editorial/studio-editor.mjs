@@ -44,6 +44,7 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
   const glossaryLanguage = $('studio-glossary-language');
   const voice = $('studio-voice');
   const speed = $('studio-speed');
+  const audioBatch = $('studio-audio-languages');
   let language = 'fr';
   let contextIdentity = '';
   let savedNarration = { text: '', status: 'draft' };
@@ -66,6 +67,12 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
     const input = Object.assign(node('input'), { type: 'checkbox', value: field, checked: field === 'narration' });
     label.append(input, fieldLabels[field]);
     $('studio-translation-fields').append(label);
+  }
+  for (const id of LANGUAGES) {
+    const label = node('label');
+    const input = Object.assign(node('input'), { type: 'checkbox', value: id });
+    label.append(input, languageNames.of(id));
+    audioBatch.append(label);
   }
   const fields = () => [...$('studio-translation-fields').querySelectorAll('input:checked')].map((input) => input.value);
   const read = () => getContext(language);
@@ -159,6 +166,13 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
     $('studio-translate-all').hidden = !capabilities.translate;
     $('studio-synthesize').hidden = !availableVoices.length;
     $('studio-voice-settings').hidden = !availableVoices.length;
+    const audioLanguages = [...audioBatch.querySelectorAll('input')];
+    for (const input of audioLanguages) {
+      input.disabled = !capabilities.voices?.[input.value]?.length ||
+        !context.station.studio?.narrations?.[input.value]?.text?.trim();
+      if (input.disabled) input.checked = false;
+    }
+    $('studio-audio-batch').hidden = !audioLanguages.some((input) => !input.disabled);
     const profile = context.draft.studio?.voices?.[language];
     const chosen = reset ? profile?.id : voice.value;
     voice.replaceChildren(...availableVoices.map(({ id, label }) => new Option(label ?? id, id)));
@@ -246,6 +260,7 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
   }
 
   function renderTranslationResult(context, result, article) {
+    for (const note of result.translation.reviewNotes ?? []) article.append(node('p', note));
     const selected = Object.keys(result.translation.fields);
     const comparison = node('div');
     comparison.className = 'fields';
@@ -367,7 +382,7 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
     }
   }
 
-  async function generate(operation, languages) {
+  async function generate(operation, languages, useDefaultVoices = false) {
     const context = read();
     requireClean();
     if (requesting || pending(job)) throw new Error('Attendez la fin du traitement en cours pour cette station.');
@@ -375,11 +390,13 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
     if (operation === 'translate' && (!selected.length || selected.some((field) => !studioSourceText(context.station, field).trim()))) {
       throw new Error('Cochez les champs à traduire et renseignez leur contenu français.');
     }
-    if (operation !== 'translate' && !context.station.studio?.narrations?.[language]?.text?.trim()) {
-      throw new Error('Enregistrez d’abord la narration dans cette langue.');
+    if (operation !== 'translate' && (!languages.length ||
+      languages.some((id) => !context.station.studio?.narrations?.[id]?.text?.trim()))) {
+      throw new Error('Sélectionnez les langues dont la narration a été enregistrée.');
     }
     const request = ++generation;
-    const options = operation === 'translate' ? { fields: selected } : { voice: { id: voice.value, speed: Number(speed.value) } };
+    const options = operation === 'translate' ? { fields: selected } : {};
+    if (operation !== 'translate' && !useDefaultVoices) options.voice = { id: voice.value, speed: Number(speed.value) };
     requesting = true;
     try {
       const next = await startJob({ station: context.station.id, operation, languages, ...options });
@@ -456,6 +473,8 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
   $('studio-translate').addEventListener('click', action(() => generate('translate', [language])));
   $('studio-translate-all').addEventListener('click', action(() => generate('translate', LANGUAGES.filter((id) => id !== 'fr'))));
   $('studio-synthesize').addEventListener('click', action(() => generate('synthesize', [language])));
+  $('studio-synthesize-batch').addEventListener('click', action(() => generate('synthesize',
+    [...audioBatch.querySelectorAll('input:checked')].map((input) => input.value), true)));
   $('studio-preview-voice').addEventListener('click', action(() => generate('preview', [language])));
   for (const element of [glossarySelect, glossaryLanguage]) {
     element.addEventListener('change', () => {

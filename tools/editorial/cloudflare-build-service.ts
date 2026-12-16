@@ -9,6 +9,8 @@ import type { EditorialDraft } from './releases';
 import { verifiesPrivateVersion } from './cloudflare-version-preview';
 import { acousticReference, maxAcousticResultBytes, type AcousticRequest, type reviewAcousticEvidence } from './acoustic-alignment';
 import type { StatisticsDatabase } from './statistics';
+import { planStudioJob, studioSelection } from './studio-jobs';
+import { finishStudioResult, receiveStudioMedia } from './studio-broker';
 
 const provider = 'https://api.cloudflare.com/client/v4/accounts/99c7ae1f863e0451d885182a87552902/workers';
 const visitorScript = '/scripts/dday-audioguide-testv1';
@@ -20,7 +22,7 @@ const verifyIdentity = createGitHubBuildIdentity();
 type Asset = { hash: string; size: number };
 type Upload = { upload_token: string | null; completion_token: string | null; audio_lengths: string };
 type Environment = { EDITORIAL_DRAFTS?: DraftDatabase; MEDIA_STORAGE_URL?: string; MEDIA_STORAGE_KEY?: string;
-  TESTV1_PUBLICATION_TOKEN?: string; TESTV1_PREVIEW_PROTECTED?: string; STATISTICS_DB?: StatisticsDatabase };
+  TESTV1_PUBLICATION_TOKEN?: string; TESTV1_PREVIEW_PROTECTED?: string; STATISTICS_DB?: StatisticsDatabase; TESTV1_STUDIO_ENABLED?: string };
 
 const reply = (value: object, status = 200) => Response.json(value, { status, headers: { 'Cache-Control': 'private, no-store' } });
 class CloudflareBuildRequestError extends Error {
@@ -57,7 +59,7 @@ async function cloudflare<T>(path: string, token: string, options: RequestInit) 
 
 export async function serveCloudflareBuild(request: Request, env: Environment, visitorModule: string) {
   const url = new URL(request.url);
-  const route = /^\/builds\/([a-f0-9-]{36})\/(claim|media\/[a-f0-9]{64}|manifest|assets|complete|alignment|failed)$/.exec(url.pathname);
+  const route = /^\/builds\/([a-f0-9-]{36})\/(claim|media\/[a-f0-9]{64}|manifest|assets|complete|alignment|studio|studio-media\/[a-z]{2}|failed)$/.exec(url.pathname);
   if (url.origin !== buildAudience || url.search || !route || !buildId.test(route[1])) return reply({ error: 'Not found' }, 404);
   const identity = await verifyIdentity(request);
   if (!identity) return reply({ error: 'GitHub Actions identity required' }, 403);
@@ -71,11 +73,36 @@ export async function serveCloudflareBuild(request: Request, env: Environment, v
       const job = await jobs.claim(id, commit, runId, attempt);
       if (!job && await jobs.canRetryClaim(id, commit, runId)) return reply({ error: 'GitHub run registration pending' }, 425);
       if (!job) return reply({ error: 'Build is no longer available' }, 409);
-      return reply(job.alignment_input ? { alignment: JSON.parse(job.alignment_input) } : { revision: job.revision, draft: JSON.parse(job.draft) });
+      const instruction = job.alignment_input && JSON.parse(job.alignment_input);
+      if (instruction?.studio === 1) {
+        const selection = studioSelection(instruction);
+        const plan = env.TESTV1_STUDIO_ENABLED === 'true' && selection && await planStudioJob(selection, JSON.parse(job.draft));
+        if (!plan) {
+          await jobs.finish(id, commit, runId, attempt, null);
+          return reply({ error: 'Studio is unavailable for this job' }, 409);
+        }
+        return reply({ studio: plan });
+      }
+      return reply(instruction ? { alignment: instruction } : { revision: job.revision, draft: JSON.parse(job.draft) });
     }
     const input = await jobs.input(id, commit, runId, attempt);
     if (!input) return reply({ error: 'Build identity changed' }, 409);
-    const alignment: AcousticRequest | null = input.alignment_input && JSON.parse(input.alignment_input);
+    const instruction = input.alignment_input && JSON.parse(input.alignment_input);
+    if (instruction?.studio === 1 && step !== 'failed') {
+      const selection = studioSelection(instruction);
+      const plan = env.TESTV1_STUDIO_ENABLED === 'true' && selection && await planStudioJob(selection, JSON.parse(input.draft));
+      if (!plan || request.method !== 'POST') return reply({ error: 'Unexpected studio operation' }, 409);
+      const studioIdentity = { commit, runId, attempt };
+      if (step.startsWith('studio-media/')) {
+        return await receiveStudioMedia(request, step.slice('studio-media/'.length), id, plan, studioIdentity,
+          jobs, createCloudflareMedia(db, storage, key));
+      }
+      if (step === 'studio') {
+        return await finishStudioResult(id, plan, studioIdentity, await boundedJSON(request, 240_000), input.alignment_result, jobs);
+      }
+      return reply({ error: 'Unexpected studio operation' }, 409);
+    }
+    const alignment: AcousticRequest | null = instruction;
     const draft: EditorialDraft | null = alignment ? null : JSON.parse(input.draft);
     if (step.startsWith('media/') && request.method === 'GET') {
       const checksum = step.slice(6);

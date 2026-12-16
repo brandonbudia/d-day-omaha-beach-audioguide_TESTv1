@@ -6,6 +6,7 @@ import { buildAudience, buildBranch, buildRepository, buildRepositoryId, buildWo
 import { createGitHubBuildIdentity } from '../tools/editorial/github-build-identity';
 import { serveCloudflareBuild } from '../tools/editorial/cloudflare-build-service';
 import { verifiesPrivateVersion, versionPreviewUrl } from '../tools/editorial/cloudflare-version-preview';
+import { studioSelection } from '../tools/editorial/studio-jobs';
 
 const code = 'a'.repeat(40);
 const revision = 'b'.repeat(64);
@@ -80,6 +81,28 @@ test('editorial build preserves its draft snapshot, is claimed by one run and ca
   assert.equal((await builds.latestAlignment(alignmentInput))?.status, 'ready');
   assert.equal(await builds.latestAlignment({ ...alignmentInput, audioSha256: 'b'.repeat(64) }), null);
   assert.equal((await builds.load(alignment.id))?.public_version, null);
+
+  const selection = studioSelection({ station: '23', operation: 'synthesize', languages: ['fr', 'en'] });
+  assert(selection);
+  const studio = await builds.enqueueStudio('c'.repeat(64), code, selection);
+  assert(studio);
+  assert.equal(await builds.enqueueStudio('c'.repeat(64), code, selection), null);
+  assert.equal(await builds.latestStudio('22', studio.id), null);
+  await builds.dispatching(studio.id);
+  await builds.dispatched(studio.id, 45);
+  sqlite.prepare('UPDATE editorial_draft SET draft=? WHERE slot=1').run('{"title":"Nouvelle correction"}');
+  const snapshot = await builds.claim(studio.id, code, 45, 1);
+  assert.equal(snapshot?.draft, '{"title":"Modified"}');
+  assert.deepEqual(JSON.parse(snapshot?.alignment_input ?? 'null'), selection);
+  await builds.claim(studio.id, code, 45, 2);
+  assert.equal(await builds.stageStudioMedia(studio.id, code, 45, 1, 'en', '{}'), null);
+  assert.equal(await builds.finishStudio(studio.id, code, 45, 1, '{}'), null);
+  assert.equal((await builds.stageStudioMedia(studio.id, code, 45, 2, 'en', '{"attempt":2}'))?.id, studio.id);
+  assert.equal((await builds.finishStudio(studio.id, code, 45, 2, '{"results":[]}'))?.id, studio.id);
+  assert.equal((await builds.latestStudio('23'))?.id, studio.id);
+  assert.equal((sqlite.prepare('SELECT draft FROM editorial_build WHERE id=?').get(studio.id))?.draft, '{}');
+  assert.equal((sqlite.prepare('SELECT draft FROM editorial_draft WHERE slot=1').get())?.draft, '{"title":"Nouvelle correction"}');
+  assert.equal((await builds.latest())?.id, delayed.job.id);
 });
 
 test('the GitHub dispatch carries only a build identifier and uses the TESTv1 branch', async () => {

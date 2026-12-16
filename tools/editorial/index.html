@@ -318,6 +318,11 @@
             <details id="studio-generation-options">
               <summary>Réglages de génération</summary>
               <fieldset><legend>Champs à traduire</legend><div class="studio-options" id="studio-translation-fields"></div></fieldset>
+              <fieldset id="studio-audio-batch" hidden>
+                <legend>Générer plusieurs pistes avec les voix par défaut</legend>
+                <div class="studio-options" id="studio-audio-languages"></div>
+                <button type="button" id="studio-synthesize-batch">Générer les audios sélectionnés</button>
+              </fieldset>
               <div id="studio-voice-settings" class="fields" hidden>
                 <label>Voix<select id="studio-voice"></select></label>
                 <label>Vitesse de narration<input id="studio-speed" type="number" min="0.5" max="2" step="0.05" value="1" inputmode="decimal"></label>
@@ -410,6 +415,7 @@
               <summary>Examiner des observations horodatées</summary>
               <form id="acoustic-form" hidden>
                 <label>Texte à synchroniser <textarea id="acoustic-reference" rows="4" maxlength="3600" required></textarea></label>
+                <button type="button" id="acoustic-use-narration" hidden>Utiliser la narration du studio</button>
                 <label>Importer le texte <input id="acoustic-text-file" type="file" accept="text/plain,.txt"></label>
                 <p class="muted">Un passage par ligne. MP3 proposé de trois minutes maximum.</p>
                 <button type="submit" id="acoustic-start">Générer la synchronisation</button>

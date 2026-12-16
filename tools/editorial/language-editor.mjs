@@ -233,6 +233,7 @@ export function setupLanguageEditor({ getContext, save, api }) {
     $('transcript-undo').disabled = !undo.length || context.station.archived;
     $('alignment-panel').hidden = !context.studio || !context.sha256 || context.station.archived;
     $('acoustic-form').hidden = !context.canAlign;
+    $('acoustic-use-narration').hidden = !context.station.studio?.narrations?.[context.language]?.text?.trim();
     renderRows();
     renderStatus();
   }
@@ -399,6 +400,20 @@ export function setupLanguageEditor({ getContext, save, api }) {
   $('acoustic-reference').addEventListener('input', () => {
     acousticSeen = true;
     renderAcousticJob();
+  });
+  $('acoustic-use-narration').addEventListener('click', () => {
+    const narration = context?.station.studio?.narrations?.[context.language]?.text?.trim();
+    if (!narration) return;
+    if (new TextEncoder().encode(narration).length > 3600) {
+      $('acoustic-status').textContent = 'La narration dépasse 3 600 octets. Vérifiez le découpage avant de lancer une analyse.';
+      return;
+    }
+    const input = $('acoustic-reference');
+    if (input.value.trim() && input.value.trim() !== narration && !window.confirm('Remplacer le texte à synchroniser par la narration du studio ?')) return;
+    input.value = narration;
+    acousticSeen = true;
+    renderAcousticJob();
+    input.focus();
   });
   $('acoustic-text-file').addEventListener('change', async (event) => {
     const file = event.target.files[0];

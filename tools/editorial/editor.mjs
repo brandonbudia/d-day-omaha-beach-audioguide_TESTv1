@@ -1095,11 +1095,11 @@ try {
       if (hasPendingInputs() || !studio || pendingSaves || localChanges || conflict || !studio.revision) {
         throw new Error('Enregistrez le brouillon avant de lancer un traitement.');
       }
-      return api('studio-job', 'POST', { revision: studio.revision, ...options });
+      return (await api('studio-job', 'POST', { revision: studio.revision, ...options })).job;
     },
-    readJob({ station, id }) {
+    async readJob({ station, id }) {
       const query = new URLSearchParams({ station, ...(id ? { id } : {}) });
-      return api(`studio-job?${query}`);
+      return (await api(`studio-job?${query}`)).job;
     },
     cancelJob({ station, id }) {
       return api(`studio-job?${new URLSearchParams({ station, id })}`, 'DELETE');

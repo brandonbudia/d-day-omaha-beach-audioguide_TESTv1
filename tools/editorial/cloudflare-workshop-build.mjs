@@ -63,6 +63,7 @@ const config = {
     ...(process.env.DDAY_TESTV1_PREVIEW_PROTECTED === 'true' && { TESTV1_PREVIEW_PROTECTED: 'true' }),
     ...(process.env.DDAY_TESTV1_STATISTICS_D1_ID && process.env.DDAY_TESTV1_STATISTICS_PRIVACY_APPROVED === 'true' &&
       { STATISTICS_PRIVACY_APPROVED: 'true' }),
+    ...(process.env.DDAY_TESTV1_STUDIO_ENABLED === 'true' && { TESTV1_STUDIO_ENABLED: 'true' }),
   },
   ...(process.env.DDAY_EDITORIAL_D1_ID && { d1_databases: [
     { binding: 'EDITORIAL_DRAFTS', database_name: 'dday-editorial-testv1-drafts', database_id: process.env.DDAY_EDITORIAL_D1_ID },
