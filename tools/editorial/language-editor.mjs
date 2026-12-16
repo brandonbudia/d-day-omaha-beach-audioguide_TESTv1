@@ -18,6 +18,23 @@ function rowsOf({ segments, untimedPhrases = [] }) {
   return rows;
 }
 
+export function rowsFromAlignment(comparison, previous, language) {
+  return comparison.reference.map((text, index) => {
+    const identical = previous[index]?.text === text ? previous[index] : undefined;
+    const words = comparison.wordTimings.filter(({ phraseIndex }) => phraseIndex === index).map(({ phraseIndex, ...word }) => word);
+    let bounds = comparison.segments.find(({ phraseIndex }) => phraseIndex === index);
+    if (!bounds && wordLanguage(language)) {
+      const units = comparison.units.filter(({ phraseIndex }) => phraseIndex === index);
+      const first = units[0]?.timing;
+      const last = units.at(-1)?.timing;
+      if (first && last) bounds = { startSeconds: first.startSeconds, endSeconds: last.endSeconds };
+    }
+    return { ...emptyRow(), ...identical, text,
+      ...(bounds ? { startSeconds: String(bounds.startSeconds), endSeconds: String(bounds.endSeconds) } : {}),
+      ...(wordLanguage(language) ? { words: JSON.stringify(words, null, 2) } : {}) };
+  });
+}
+
 function field(text, kind, value, onInput) {
   const label = document.createElement('label');
   label.textContent = text;
@@ -450,15 +467,7 @@ export function setupLanguageEditor({ getContext, save, api }) {
     if (acousticResult && !sameReference(comparison?.reference)) return;
     if (!comparison || !window.confirm('Utiliser les propositions sur ces passages ? Examinez les anomalies avant la validation.')) return;
     checkpoint();
-    const previous = model.rows;
-    model.rows = comparison.reference.map((text, index) => {
-      const identical = previous[index]?.text === text ? previous[index] : undefined;
-      const phrase = comparison.segments.find(({ phraseIndex }) => phraseIndex === index);
-      const words = comparison.wordTimings.filter(({ phraseIndex }) => phraseIndex === index).map(({ phraseIndex, ...word }) => word);
-      return { ...emptyRow(), ...identical, text,
-        ...(phrase ? { startSeconds: String(phrase.startSeconds), endSeconds: String(phrase.endSeconds) } : {}),
-        ...(wordLanguage(context.language) ? { words: JSON.stringify(words, null, 2) } : {}) };
-    });
+    model.rows = rowsFromAlignment(comparison, model.rows, context.language);
     model.review = 'review';
     renderTranscript();
     report('Propositions reprises pour relecture. Les bornes de passages manquantes sont à saisir à l’écoute.');

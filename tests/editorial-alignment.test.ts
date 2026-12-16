@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { compareAlignment, type AlignmentInput, type AlignmentObservation } from '../tools/editorial/alignment';
 import { acousticReference, reviewAcousticEvidence } from '../tools/editorial/acoustic-alignment';
+import { rowsFromAlignment } from '../tools/editorial/language-editor.mjs';
 
 const sha256 = 'a'.repeat(64);
 const engine = { id: 'fixture-import', version: '1' };
@@ -24,6 +25,18 @@ test('acoustic evidence proposes only whole, contiguous phrases and never splits
 function inputs(language: AlignmentInput['language'], reference: string[], items: AlignmentObservation[], mode: 'words' | 'phrases' = 'words'): AlignmentInput {
   return { language, audio: { sha256, durationSeconds: 12 }, reference, observations: { audioSha256: sha256, language, mode, engine, items } };
 }
+
+test('the editor can save partial French timings using observed passage edges only', () => {
+  const result = compareAlignment(inputs('fr', ['Le joli musée.', 'Un autre passage.'], [
+    { text: 'Le', timing: interval(0, .3) }, { text: 'musée', timing: interval(.8, 1) },
+    { text: 'autre', timing: interval(1.5, 1.8) }, { text: 'passage', timing: interval(2, 2.4) },
+  ]), { derivePhraseBounds: true });
+  assert.deepEqual(result.segments, []);
+  const [first, second] = rowsFromAlignment(result, [], 'fr');
+  assert.deepEqual([first.startSeconds, first.endSeconds], ['0', '1']);
+  assert.deepEqual(JSON.parse(first.words).map(({ tokenIndex }: { tokenIndex: number }) => tokenIndex), [0, 2]);
+  assert.deepEqual([second.startSeconds, second.endSeconds], ['', '']);
+});
 
 test('FR preserves the reference, punctuation, apostrophes and dates while exposing omissions and insertions', (context) => {
   const reference = ['L’Omaha, Étienne voit le pont en 1944.'];
