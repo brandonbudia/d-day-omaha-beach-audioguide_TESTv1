@@ -98,13 +98,16 @@ def text_chunks(text, limit):
 
 
 def translate_text(text, language, infer):
-    paragraphs = []
-    for paragraph in re.split(r"\n[ \t]*\n+", text.strip()):
-        chunks = [infer(piece, language).strip() for piece in text_chunks(paragraph, 380)]
+    translated = []
+    for passage in re.split(r"(\r?\n(?:[ \t]*\r?\n)*)", text.strip()):
+        if "\n" in passage:
+            translated.append(passage)
+            continue
+        chunks = [infer(piece, language).strip() for piece in text_chunks(passage, 380)]
         if not chunks or any(not item for item in chunks):
             raise JobError("empty-result")
-        paragraphs.append(" ".join(chunks))
-    return "\n\n".join(paragraphs)
+        translated.append(" ".join(chunks))
+    return "".join(translated)
 
 
 def translate_field(text, glossary, language, infer):
@@ -225,6 +228,8 @@ def translation_engine(models):
     tokenizer = M2M100Tokenizer.from_pretrained(directory, src_lang="fr", local_files_only=True)
     model = M2M100ForConditionalGeneration.from_pretrained(directory, use_safetensors=True,
                                                           local_files_only=True).eval()
+    if any(tensor.is_meta for tensor in (*model.parameters(), *model.buffers())):
+        raise JobError("model-not-materialized")
 
     def infer(text, language):
         with torch.inference_mode():
@@ -355,9 +360,14 @@ def process_entries(operation, entries, glossary, models, output, ffmpeg, deadli
                 result.update(render_audio(entry, glossary, operation, output, bounded_infer, rate, ffmpeg))
         except JobError as error:
             result["error"] = str(error)
-        except Exception:
+        except Exception as error:
             # An engine can fail for a specific language while the other entries still finish.
             result["error"] = "engine-failed"
+            kind = type(error).__name__
+            result["diagnostic"] = kind if kind in {
+                "AttributeError", "ImportError", "KeyError", "ModuleNotFoundError", "OSError",
+                "RuntimeError", "TypeError", "ValueError",
+            } else "Other"
         results.append(result)
     return results
 

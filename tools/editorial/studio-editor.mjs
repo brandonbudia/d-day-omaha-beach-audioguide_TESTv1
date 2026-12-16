@@ -342,7 +342,11 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
   function renderJob(context, next) {
     job = next;
     const status = $('studio-job-status');
-    status.textContent = next ? jobLabels[next.status] ?? 'Traitement enregistré' : '';
+    const results = next?.results ?? [];
+    const successful = results.filter(({ translation, audio }) => translation || audio).length;
+    const label = next?.status === 'ready' && results.length
+      ? `${successful}/${results.length} résultat(s) à examiner` : jobLabels[next?.status] ?? 'Traitement enregistré';
+    status.textContent = next ? label + (next.runId ? ` · exécution ${next.runId}` : '') : '';
     gallery.replaceChildren();
     if (pending(next) && cancelJob) {
       const button = Object.assign(node('button', 'Annuler le traitement'), { type: 'button' });
@@ -352,7 +356,7 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
       }));
       gallery.append(button);
     }
-    for (const result of next?.results ?? []) {
+    for (const result of results) {
       if (!LANGUAGES.includes(result.language)) continue;
       const article = node('article');
       article.append(node('h4', languageNames.of(result.language)));

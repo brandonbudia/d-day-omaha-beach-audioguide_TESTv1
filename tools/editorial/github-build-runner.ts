@@ -105,6 +105,7 @@ async function runAlignment(input: AcousticRequest, workspace: string) {
 }
 
 type StudioEngineEntry = {
+  diagnostic?: string;
   language: string;
   fields?: Record<string, string>;
   file?: string;
@@ -113,6 +114,8 @@ type StudioEngineEntry = {
 };
 const engineLanguages = new Set(['fr', 'en', 'de', 'it', 'es', 'nl', 'pl']);
 const studioErrors = new Set(['engine-failed', 'glossary-mismatch', 'empty-result', 'invalid-output', 'budget-exceeded']);
+const studioDiagnostics = new Set(['AttributeError', 'ImportError', 'KeyError', 'ModuleNotFoundError', 'OSError',
+  'RuntimeError', 'TypeError', 'ValueError', 'Other']);
 const previewLimit = 180_000;
 const trackLimit = 12 * 1024 ** 2;
 
@@ -176,6 +179,9 @@ async function runStudio(plan: StudioPlan, workspace: string) {
     const item = matches.length === 1 ? matches[0] : undefined;
     if (!item || item.error) {
       const error = item?.error ?? '';
+      if (item?.diagnostic && studioDiagnostics.has(item.diagnostic)) {
+        console.log(`TESTv1 studio ${operation} (${language}): ${item.diagnostic}`);
+      }
       results.push({ language, error: studioErrors.has(error) ? error : 'engine-failed' });
       continue;
     }

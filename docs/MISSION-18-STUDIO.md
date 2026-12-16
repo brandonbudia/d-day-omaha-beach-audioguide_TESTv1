@@ -1,0 +1,28 @@
+# Studio multilingue TESTv1
+
+## Utiliser le studio
+
+1. Ouvrir une station active dans l’atelier authentifié. Enregistrer le texte de narration français dans **Studio multilingue**. Les champs de la fiche ont leur propre sélection de traduction.
+2. Lancer la traduction d’une langue ou des six langues cibles. Comparer les propositions et enregistrer celles à retravailler. Les champs proposés restent au statut **À vérifier**. Le glossaire permet de conserver un nom, d’imposer une traduction et d’indiquer une prononciation par langue.
+3. Choisir F1 ou M1, régler la vitesse de 0,8 à 1,3 et, si nécessaire, écouter un extrait. Les profils par défaut sont propres à chaque langue. **Générer les audios sélectionnés** utilise ces profils. La commande de génération individuelle utilise les réglages affichés.
+4. Écouter chaque proposition et l’associer au brouillon après contrôle. Une piste remplacée reste disponible dans l’historique de la langue. Les repères de l’ancienne piste restent associés à son empreinte.
+5. Ouvrir **Langues et transcriptions**, puis utiliser la narration du studio comme texte à synchroniser. Contrôler et corriger les repères avant validation. L’analyse est indépendante de la synthèse et lit le MP3 final vérifié. Elle propose un repère par mot en français et en anglais, et par phrase dans les cinq autres langues.
+6. Compiler et consulter le candidat privé dans l’atelier avant publication. La publication et la restauration suivent le flux TESTv1 existant.
+
+## Reprendre un traitement
+
+Une demande en cours réapparaît en ouvrant le studio de la station, y compris après un rechargement. Une exécution vérifiée par GitHub et enregistrée en D1 traite un instantané de la révision sauvegardée. L’atelier vérifie les empreintes des textes et de la piste avant d’accepter un résultat. D1 contrôle aussi la révision lors de la sauvegarde. Relancer uniquement les langues manquantes si un lot est interrompu. Associer les résultats utiles avant de lancer un autre traitement sur la station, car le studio affiche la demande la plus récente.
+
+La file éditoriale utilise un seul créneau actif. L’extrait vocal porte sur les 100 premiers caractères et expire après une heure. Son fichier est limité à 15 secondes et 180 000 octets. Un MP3 complet est limité à 600 secondes et 12 Mio. Le traitement acoustique actuel accepte trois minutes, 12 Mio et un texte de référence d’au plus 3 600 octets et 900 mots. Pour une narration longue, préparer des commentaires distincts compatibles avec ces limites avant de générer les repères. La régénération se fait par piste entière. La qualité des raccords de passages individuels reste à établir.
+
+Les textes et les médias transitent par le Worker protégé et les espaces privés existants. GitHub Actions reçoit l’identifiant de la demande. Les fichiers de travail et les modèles sont temporaires sur le runner standard. Les anciennes pistes restent disponibles dans l’historique du brouillon et les sauvegardes. Une préécoute expirée n’apparaît plus dans le studio.
+
+## Moteurs et mesures
+
+- **Traduction** M2M100 418M sous licence MIT, avec les poids Safetensors épinglés. L’essai local a produit les six traductions (EN, DE, IT, ES, NL, PL) en environ 28 secondes, chargement compris, en conservant `1944`, `27` et `Colleville-sur-Mer`. Les propositions demandent une relecture, notamment pour le vocabulaire historique. [Modèle et révision](https://huggingface.co/facebook/m2m100_418M/tree/ae6407352f7f86e328c0f0678d466fc4246e78b3)
+- **Voix** Supertonic 3, profils F1 et M1, encodage MP3 avec FFmpeg. Les poids et profils portent la licence OpenRAIL-M et ses restrictions d’usage. Le code d’exemple est sous licence MIT. Les sept fichiers de l’essai court ont été produits en environ 18 secondes et durent de 6,97 à 10,19 secondes. FFmpeg a mesuré un signal dans chacun. Un cas de mauvaise prononciation de « 1944 » en français a motivé l’usage du glossaire phonétique. L’appréciation de la qualité muséale et la fidélité des traductions restent à vérifier à l’écoute et à la relecture. [Poids et licence](https://huggingface.co/supertone-oss-archive/supertonic-3/tree/aafc6e32416a594460b32413efc49d7fe4ce6d46) · [Code du moteur](https://github.com/supertone-oss-archive/supertonic)
+- **Alignement** Faster-Whisper avec le modèle déjà épinglé par TESTv1. Les repères dépendent de la correspondance entre le texte prononcé et le texte de référence. Les passages incertains doivent rester en relecture. [Moteur](https://github.com/SYSTRAN/faster-whisper) · [Modèle](https://huggingface.co/Systran/faster-whisper-small/tree/536b0662742c02347bc0e980a01041f333bce120)
+
+L’essai français long (3 239 caractères) a demandé environ 73 secondes de synthèse et 754 Mio de mémoire locale pour un audio de 228 secondes. À 96 kbit/s et trois minutes par piste, prévoir environ 15 Mo pour sept pistes, 76 Mo pour cinq stations et 333 Mo pour vingt-deux stations, par version audio. Le téléchargement des modèles, l’alignement et les versions conservées s’ajoutent. L’atelier réserve jusqu’à 750 000 000 octets de médias privés dans son budget Supabase Free. [Offre Supabase](https://supabase.com/pricing) · [Runners standard GitHub](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+
+La recette distante initiale de traduction a échoué avec Transformers 4.55.4. La reproduction avec les mêmes poids et PyTorch 2.7.1 CPU a montré que le poids partagé du modèle restait sur le périphérique `meta`. Transformers 4.45.2 charge le poids et produit les deux passages de la phrase de recette. Le runner vérifie que tous les paramètres et mémoires tampons sont chargés avant la génération.

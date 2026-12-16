@@ -11,6 +11,10 @@ spec.loader.exec_module(engine)
 
 
 class StudioEngineTest(unittest.TestCase):
+    def test_explicit_passages_are_independently_translated_and_keep_their_breaks(self):
+        result = engine.translate_text("Première ligne.\nDeuxième ligne.\n\nDernier passage.", "en", lambda text, _: text.upper())
+        self.assertEqual(result, "PREMIÈRE LIGNE.\nDEUXIÈME LIGNE.\n\nDERNIER PASSAGE.")
+
     def test_partial_translation_preserves_blank_source_fields(self):
         entries, glossary = engine.validate_request({
             "entries": [{"language": "en", "fields": {"title": "Le musée.", "subtitle": ""}}],
