@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import type { SupportedLanguage } from '../i18n/translations';
 import { visitStatistics } from '../statistics/client';
 
@@ -14,17 +14,22 @@ const copy = {
 
 export function StatisticsConsent({ language }: { language: SupportedLanguage }) {
   const { available, choice } = useSyncExternalStore(visitStatistics.subscribe, visitStatistics.getSnapshot);
+  const [disclosure, setDisclosure] = useState<boolean>();
   if (!available) return null;
   const [title, information, accept, decline, withdraw, accepted, declined] = copy[language];
+  const expanded = disclosure ?? choice === undefined;
   return (
-    <details className="museum-card museum-statistics-consent" open={choice === undefined}>
-      <summary>{title}</summary>
-      <p>{information}</p>
-      <p role="status">{choice === undefined ? '' : choice ? accepted : declined}</p>
-      <div>
-        {choice !== true && <button type="button" className="museum-button-secondary" onClick={() => visitStatistics.choose(true)}>{accept}</button>}
-        {choice !== false && <button type="button" className="museum-button-secondary" onClick={() => visitStatistics.choose(false)}>{choice ? withdraw : decline}</button>}
+    <section className="museum-card museum-statistics-consent">
+      <button type="button" className="museum-statistics-disclosure" aria-controls="museum-statistics-choice" aria-expanded={expanded}
+        onClick={() => setDisclosure(!expanded)}><span aria-hidden="true">{expanded ? '▾' : '▸'}</span> {title}</button>
+      <div id="museum-statistics-choice" hidden={!expanded}>
+        <p>{information}</p>
+        <p role="status">{choice === undefined ? '' : choice ? accepted : declined}</p>
+        <div className="museum-statistics-actions">
+          {choice !== true && <button type="button" className="museum-button-secondary" onClick={() => visitStatistics.choose(true)}>{accept}</button>}
+          {choice !== false && <button type="button" className="museum-button-secondary" onClick={() => visitStatistics.choose(false)}>{choice ? withdraw : decline}</button>}
+        </div>
       </div>
-    </details>
+    </section>
   );
 }

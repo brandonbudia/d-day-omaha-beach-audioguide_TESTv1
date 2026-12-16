@@ -241,9 +241,9 @@ main [class~="text-[12px]"], main [class~="text-[13px]"] { font-size: .875rem; }
 .museum-editorial-footer img { display: block; inline-size: min(100%, 20rem); block-size: clamp(4rem, 18vw, 7.5rem); object-fit: contain; object-position: left center; }
 .museum-editorial-footer small { display: block; margin-block-start: .55rem; color: var(--museum-muted); }
 .museum-statistics-consent { padding-inline: 1rem; }
-.museum-statistics-consent summary { padding-block: .7rem; min-height: 44px; cursor: pointer; font-weight: 650; }
-.museum-statistics-consent > p { line-height: 1.55; margin-block: .3rem .6rem; }
-.museum-statistics-consent > div { display: flex; flex-wrap: wrap; gap: .55rem; margin-block: .65rem 1rem; }
+.museum-statistics-disclosure { text-align: start; width: 100%; padding-block: .7rem; min-height: 44px; cursor: pointer; font-weight: 650; }
+.museum-statistics-consent p { line-height: 1.55; margin-block: .3rem .6rem; }
+.museum-statistics-actions { display: flex; flex-wrap: wrap; gap: .55rem; margin-block: .65rem 1rem; }
 @media (forced-colors: none) {
   html:not(.high-contrast) [data-museum-primary] .museum-editorial-primary {
     background: var(--museum-custom-primary);
