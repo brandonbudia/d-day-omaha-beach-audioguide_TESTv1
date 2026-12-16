@@ -3,6 +3,8 @@ import { LANGUAGES, SupportedLanguage } from '../i18n/translations';
 import { getMediaResource } from '../data/mediaCatalog';
 import { visitorStore, type HeardRange, type PlaybackCheckpoint } from '../visit/visitorStore';
 import { validatePlaybackRate } from './playbackRate';
+import { visitStatistics } from '../statistics/client';
+import { createListeningStatistics } from '../statistics/listening';
 
 export interface AudioState {
   currentStopId: string;
@@ -65,6 +67,9 @@ class GlobalAudioPlayer {
   private lastCheckpointSignature = '';
   private completionBlockedByEndSeek = false;
   private audioPreferences: Record<string, unknown> | null = null;
+  private listening = createListeningStatistics({
+    record: visitStatistics.record, epoch: visitStatistics.epoch, network: visitStatistics.observation,
+  });
 
   constructor() {
     let savedLang: SupportedLanguage = 'fr';
@@ -112,7 +117,10 @@ class GlobalAudioPlayer {
 
     if (typeof window !== 'undefined') {
       this.initAudioElement();
-      if (typeof window.addEventListener === 'function') window.addEventListener('pagehide', () => this.flushCheckpoint());
+      if (typeof window.addEventListener === 'function') {
+        window.addEventListener('pagehide', () => this.flushCheckpoint());
+        visitStatistics.onNetworkChange(() => { this.measureListening(); this.listening.boundary(); });
+      }
       if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => { if (document.hidden) this.flushCheckpoint(); });
     }
   }
@@ -132,6 +140,7 @@ class GlobalAudioPlayer {
           this.state.duration = this.audioElement.duration;
         }
         this.captureCheckpoint();
+        this.measureListening();
         this.notify();
       }
     });
@@ -144,10 +153,12 @@ class GlobalAudioPlayer {
       }
     };
     this.audioElement.addEventListener('seeking', () => {
+      this.listening.boundary();
       if (this.audioElement) this.completionBlockedByEndSeek = this.audioElement.currentTime >= this.state.duration - 0.001;
       syncSeek();
     });
     this.audioElement.addEventListener('seeked', syncSeek);
+    this.audioElement.addEventListener('ratechange', () => this.listening.boundary());
 
     this.audioElement.addEventListener('play', () => {
       // Native media events are queued: an old play event can arrive after Pause.
@@ -204,6 +215,11 @@ class GlobalAudioPlayer {
 
     this.audioElement.addEventListener('ended', () => {
       if (this.playbackIntent && this.audioElement?.ended) {
+        const source = this.checkpointSource;
+        if (source) {
+          this.measureListening(true);
+          this.listening.finish(source, !this.completionBlockedByEndSeek);
+        }
         this.captureCheckpoint(true, true);
         this.handleTrackEnded();
       }
@@ -226,6 +242,7 @@ class GlobalAudioPlayer {
   private updateAudioSource() {
     if (!this.audioElement) return;
     this.flushCheckpoint();
+    this.listening.reset();
     this.checkpointStarted = false;
     this.hasManualSeek = false;
     this.lastCheckpointSignature = '';
@@ -293,6 +310,16 @@ class GlobalAudioPlayer {
   /** Used before a deliberate reload and on pagehide; never writes at frame frequency. */
   public flushCheckpoint() {
     this.captureCheckpoint(false, true);
+    this.measureListening(true);
+    this.listening.boundary();
+  }
+
+  private measureListening(allowStopped = false) {
+    const media = this.audioElement;
+    const source = this.checkpointSource;
+    if (!media || !source || !this.checkpointStarted || this.pendingSeek !== null || media.seeking ||
+        media.readyState < 2 || (!allowStopped && (media.paused || this.state.isBuffering))) return;
+    this.listening.sample(source, media.currentTime, media.playbackRate);
   }
 
   /** Restores only an exact known audio version, paused, without replacing active playback. */
@@ -499,6 +526,7 @@ class GlobalAudioPlayer {
 
   private setBuffering(buffering: boolean) {
     if (this.state.isBuffering === buffering) return;
+    if (buffering) this.listening.boundary();
     this.state.isBuffering = buffering;
     this.notify();
   }
@@ -547,6 +575,8 @@ class GlobalAudioPlayer {
   }
 
   private seekTo(seconds: number) {
+    this.measureListening();
+    this.listening.boundary();
     const clamped = Math.max(0, Math.min(seconds, this.state.duration));
     this.completionBlockedByEndSeek = clamped >= this.state.duration - 0.001;
     this.state.currentTime = clamped;
@@ -597,6 +627,8 @@ class GlobalAudioPlayer {
   public setPlaybackRate(value: number) {
     const rate = validatePlaybackRate(value);
     if (rate === undefined) return;
+    this.measureListening();
+    this.listening.boundary();
     this.state.playbackRate = this.applyPlaybackRate(rate);
     this.state.playbackRateRejected = this.state.playbackRate !== rate;
     if (!this.state.playbackRateRejected) this.saveAudioPreferences();

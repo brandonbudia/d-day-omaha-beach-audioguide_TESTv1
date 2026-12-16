@@ -3,6 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { Plugin } from 'vite';
 import type { GenerateSWOptions, ManifestTransform } from 'workbox-build';
+import { build } from 'esbuild';
 import { SHARED_OFFLINE_RESOURCES } from '../src/data/mediaCatalog';
 import { OFFLINE_SHELL_MESSAGE, OFFLINE_SHELL_REVISION_META } from '../src/offline/offlineShell';
 
@@ -11,17 +12,20 @@ const hash = (value: string | Buffer) => createHash('sha256').update(value).dige
 
 export function createOfflineShellBuild() {
   const importScripts: string[] = [];
-  let output: { directory: string; publicDirectory: string; workerSource: string };
+  let output: { directory: string; publicDirectory: string; workerSource: string; syncSource: string };
   let shell: { revision: string; required: string[]; workerFile: string } | undefined;
 
   const plugin: Plugin = {
     name: 'audioguide-offline-shell',
     apply: 'build',
     async configResolved(config) {
+      const sync = await build({ entryPoints: [resolve(config.root, 'scripts/statisticsSyncWorker.ts')],
+        write: false, bundle: true, minify: true, format: 'iife', target: 'es2022' });
       output = {
         directory: resolve(config.root, config.build.outDir),
         publicDirectory: config.publicDir,
         workerSource: await readFile(resolve(config.root, 'scripts/offlineShellWorker.js'), 'utf8'),
+        syncSource: sync.outputFiles[0].text,
       };
     },
     transformIndexHtml: {
@@ -38,7 +42,7 @@ export function createOfflineShellBuild() {
             return null;
           }
         }));
-        const revision = hash(JSON.stringify([html, required, sharedRevisions, output.workerSource, OFFLINE_SHELL_MESSAGE]));
+        const revision = hash(JSON.stringify([html, required, sharedRevisions, output.workerSource, output.syncSource, OFFLINE_SHELL_MESSAGE]));
         const workerFile = `offline-shell-worker-${revision}.js`;
         shell = { revision, required, workerFile };
         importScripts[0] = `./${workerFile}`;
@@ -60,7 +64,7 @@ export function createOfflineShellBuild() {
       complete: entries.length === shell.required.length,
       entries,
     };
-    await writeFile(resolve(output.directory, shell.workerFile), `(${output.workerSource.trim()})(${JSON.stringify(metadata)});\n`);
+    await writeFile(resolve(output.directory, shell.workerFile), `(${output.workerSource.trim()})(${JSON.stringify(metadata)});\n${output.syncSource}`);
     return { manifest };
   };
 

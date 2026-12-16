@@ -14,6 +14,7 @@ import { PhotoViewer, type ViewerPhoto } from '../components/PhotoViewer';
 import { experienceText as x } from '../i18n/experienceLabels';
 import { EnglishNarrative } from '../components/EnglishNarrative';
 import { hasWiviNarratives, WiviNarrative } from '../components/WiviNarrative';
+import { visitStatistics } from '../statistics/client';
 
 interface StopDetailPageProps {
   stopId: string;
@@ -63,6 +64,8 @@ export const StopDetailPage: React.FC<StopDetailPageProps> = ({ stopId, onNaviga
 
   React.useEffect(() => {
     visitorStore.recordConsulted(stop.id);
+    visitStatistics.record({ kind: 'station', station: stop.id, language: currentLang,
+      at: Date.now(), network: visitStatistics.observation() });
     setActiveTab('recit');
     setExpandedPhoto(null);
     setImageFailed(false);

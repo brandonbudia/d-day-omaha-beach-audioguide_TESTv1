@@ -1,6 +1,7 @@
 import { getDownloadableAudio, SHARED_OFFLINE_RESOURCES, type OfflineResource } from '../data/mediaCatalog';
 import { LANGUAGES, type SupportedLanguage } from '../i18n/translations';
 import { checkOfflineShell } from './offlineShell';
+import { visitStatistics } from '../statistics/client';
 
 export const VERIFIED_MEDIA_CACHE = 'dday-verified-media-v1';
 const TRANSFER_TIMEOUT_MS = 120_000;
@@ -96,7 +97,7 @@ function browserDependencies(): OfflineDependencies {
   };
 }
 
-export function createOfflineStore(dependencies: OfflineDependencies = browserDependencies()) {
+export function createOfflineStore(dependencies: OfflineDependencies = browserDependencies(), onPackDownloaded?: (language: SupportedLanguage) => void) {
   const resourcesFor = dependencies.resources ?? getOfflineResources;
   const supported = Boolean(dependencies.caches && dependencies.fetch && dependencies.subtle);
   const absolute = (url: string) => new URL(url, dependencies.origin ?? 'http://localhost').href;
@@ -204,7 +205,7 @@ export function createOfflineStore(dependencies: OfflineDependencies = browserDe
     const signal = controller.signal;
     snapshot = { ...snapshot, activeLanguage: language };
     update(language, { status: 'downloading', error: undefined, httpStatus: undefined, currentFile: undefined });
-    let verifiedCount = 0, verifiedBytes = 0, cachedAudioCount = 0;
+    let verifiedCount = 0, verifiedBytes = 0, cachedAudioCount = 0, downloaded = false;
     const countVerified = (resource: OfflineResource) => {
       verifiedCount += 1; verifiedBytes += resource.bytes;
       if (isAudio(resource)) cachedAudioCount += 1;
@@ -241,6 +242,7 @@ export function createOfflineStore(dependencies: OfflineDependencies = browserDe
         headers.set('x-dday-verified-sha256', resource.sha256);
         try { await cache.put(absolute(resource.url), new Response(bytes, { status: 200, headers })); }
         catch (error) { throw storageFailure(error); }
+        downloaded = true;
         countVerified(resource);
       }
     };
@@ -272,6 +274,7 @@ export function createOfflineStore(dependencies: OfflineDependencies = browserDe
       }
       if (signal.aborted) throw new OfflineIntegrityError('cancelled');
       update(language, { status: 'ready', currentFile: undefined, ...details });
+      if (downloaded) onPackDownloaded?.(language);
     } catch (error) {
       if (signal.aborted) {
         update(language, { status: 'partial', error: 'cancelled', currentFile: undefined });
@@ -295,4 +298,6 @@ export function createOfflineStore(dependencies: OfflineDependencies = browserDe
   };
 }
 
-export const offlineStore = createOfflineStore();
+export const offlineStore = createOfflineStore(browserDependencies(), (language) => {
+  visitStatistics.record({ kind: 'pack', language, at: Date.now(), network: visitStatistics.observation() });
+});

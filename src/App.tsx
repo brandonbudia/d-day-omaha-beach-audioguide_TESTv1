@@ -21,6 +21,8 @@ import { experienceText as x } from './i18n/experienceLabels';
 import { PracticalHelp } from './components/PracticalHelp';
 import { MuseumFooter, MuseumInformation } from './components/MuseumInformation';
 import { museumInk, museumSettings } from './data/museumContent';
+import { StatisticsConsent } from './components/StatisticsConsent';
+import { visitStatistics } from './statistics/client';
 
 const PlayerPage = React.lazy(() => import('./pages/PlayerPage').then((module) => ({ default: module.PlayerPage })));
 const StopDetailPage = React.lazy(() => import('./pages/StopDetailPage').then((module) => ({ default: module.StopDetailPage })));
@@ -83,6 +85,8 @@ export default function App() {
     window.addEventListener('popstate', handleLocationChange);
     return () => window.removeEventListener('popstate', handleLocationChange);
   }, []);
+
+  useEffect(() => { visitStatistics.start(audioPlayer.getState().language); }, [language]);
 
   // The player URL follows its actual track. Browsing a piece never follows audio changes.
   useEffect(() => {
@@ -168,6 +172,7 @@ export default function App() {
           <OfflineManager language={language} />
           <PWAInstallAction installation={installation} language={language} onOpenGuide={() => setIsInstallModalOpen(true)} />
           <PracticalHelp language={language} />
+          <StatisticsConsent language={language} />
           <MuseumFooter language={language} />
         </div>}
         {activeTab === 'parcours' && <ParcoursPage onSelectStopDetail={(id) => go('arret', id)} onOpenPlayer={() => go('lecteur')} currentLang={language} />}
