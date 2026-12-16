@@ -1,0 +1,496 @@
+import {
+  LANGUAGES, STUDIO_GLOSSARY_LIMIT, STUDIO_NARRATION_LIMIT, STUDIO_TRANSLATION_FIELDS,
+  replaceStudioAudio, restoreStudioAudio, studioSourceText, studioTargetSha256, studioTextSha256, studioTranslationSha256,
+} from './draft.mjs';
+
+const fieldLabels = { title: 'Titre', subtitle: 'Résumé', description: 'Description', sector: 'Secteur', narration: 'Narration' };
+const reviewLabels = { draft: 'Brouillon', review: 'À vérifier', validated: 'Validé' };
+const originLabels = { manual: 'Saisie manuelle', generated: 'Proposition automatique', edited: 'Corrigé manuellement' };
+const audioLabels = { generated: 'Voix de synthèse', edited: 'Audio modifié', imported: 'MP3 importé' };
+const jobLabels = { queued: 'Demande enregistrée', dispatching: 'Envoi en cours', running: 'Traitement en cours',
+  ready: 'Propositions disponibles', completed: 'Propositions disponibles', succeeded: 'Propositions disponibles',
+  failed: 'Traitement interrompu', cancelled: 'Traitement annulé' };
+const pending = (job) => ['queued', 'dispatching', 'running'].includes(job?.status);
+const languageNames = new Intl.DisplayNames('fr', { type: 'language' });
+const node = (tag, content = '') => Object.assign(document.createElement(tag), { textContent: content });
+const clock = (seconds) => Number.isFinite(seconds)
+  ? `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}` : '—';
+
+function mediaSource(audio, source) {
+  audio.hidden = !source;
+  if (source && audio.getAttribute('src') !== source) audio.src = source;
+  if (!source && audio.hasAttribute('src')) {
+    audio.removeAttribute('src');
+    audio.load();
+  }
+}
+
+/**
+ * Narrow form and review controls. The parent owns draft transactions, jobs
+ * and private asset URLs.
+ */
+export function setupStudioEditor({ getContext, mutate, openTimings, importAudio, startJob, readJob, cancelJob }) {
+  const $ = (id) => document.getElementById(id);
+  const panel = $('narration-studio');
+  const picker = $('studio-language');
+  const narration = $('studio-narration');
+  const review = $('studio-narration-status');
+  const audio = $('studio-audio');
+  const comparison = $('studio-audio-previous');
+  const versions = $('studio-audio-version');
+  const passages = $('studio-passage');
+  const gallery = $('studio-proposals');
+  const glossarySelect = $('studio-glossary-entry');
+  const glossaryLanguage = $('studio-glossary-language');
+  const voice = $('studio-voice');
+  const speed = $('studio-speed');
+  let language = 'fr';
+  let contextIdentity = '';
+  let savedNarration = { text: '', status: 'draft' };
+  let savedGlossaryInputs;
+  let savedGlossarySelection;
+  let glossary = [];
+  let availableVoices = [];
+  let segments = [];
+  let stopAudioAt;
+  let generation = 0;
+  let pollTimer;
+  let job;
+  let requesting = false;
+
+  picker.replaceChildren(...LANGUAGES.map((id) => new Option(languageNames.of(id), id)));
+  glossaryLanguage.replaceChildren(...LANGUAGES.map((id) => new Option(languageNames.of(id), id)));
+  narration.maxLength = STUDIO_NARRATION_LIMIT;
+  for (const field of STUDIO_TRANSLATION_FIELDS) {
+    const label = node('label');
+    const input = Object.assign(node('input'), { type: 'checkbox', value: field, checked: field === 'narration' });
+    label.append(input, fieldLabels[field]);
+    $('studio-translation-fields').append(label);
+  }
+  const fields = () => [...$('studio-translation-fields').querySelectorAll('input:checked')].map((input) => input.value);
+  const read = () => getContext(language);
+  const narrationDirty = () => narration.value !== savedNarration.text || review.value !== savedNarration.status;
+  const glossaryInputs = () => ({
+    term: $('studio-glossary-term').value, translation: $('studio-glossary-translation').value,
+    pronunciation: $('studio-glossary-pronunciation').value, preserve: $('studio-glossary-preserve').checked,
+  });
+  const glossaryDirty = () => !!savedGlossaryInputs && JSON.stringify(glossaryInputs()) !== JSON.stringify(savedGlossaryInputs);
+  const dirty = () => narrationDirty() || glossaryDirty();
+  const askLeave = () => !dirty() || window.confirm('Quitter les modifications du studio sans les enregistrer ?');
+  const requireClean = () => {
+    if (dirty()) throw new Error('Enregistrez ou annulez les modifications du studio avant de continuer.');
+  };
+  const report = (message = '', error = false) => {
+    const element = $('studio-feedback');
+    element.textContent = message;
+    element.toggleAttribute('data-error', error);
+  };
+  const action = (work) => async (event) => {
+    event.preventDefault();
+    try { await work(event); }
+    catch (error) { report(error.message, true); }
+  };
+
+  function loadNarration(entry) {
+    savedNarration = { text: entry?.text ?? '', status: entry?.status ?? 'draft' };
+    narration.value = savedNarration.text;
+    review.value = savedNarration.status;
+  }
+
+  function loadGlossaryInputs(index, key) {
+    const entry = glossary[index];
+    glossarySelect.value = entry ? String(index) : '';
+    glossaryLanguage.value = key;
+    $('studio-glossary-term').value = entry?.term ?? '';
+    $('studio-glossary-translation').value = entry?.translations?.[key] ?? '';
+    $('studio-glossary-pronunciation').value = entry?.pronunciations?.[key] ?? '';
+    $('studio-glossary-preserve').checked = entry?.preserve ?? false;
+    $('studio-remove-term').hidden = !entry;
+    savedGlossaryInputs = glossaryInputs();
+    savedGlossarySelection = { index: glossarySelect.value, language: key };
+  }
+
+  function refreshGlossary(next, reset = false) {
+    if (!reset && glossaryDirty()) return;
+    const term = glossary[glossarySelect.value]?.term;
+    glossary = next;
+    glossarySelect.replaceChildren(new Option('Ajouter un terme', ''), ...glossary.map(({ term }, index) => new Option(term, String(index))));
+    loadGlossaryInputs(glossary.findIndex((entry) => entry.term === term), glossaryLanguage.value || 'fr');
+  }
+
+  function audioHistory(context) {
+    const history = context.station.studio?.audioHistory?.[language] ?? [];
+    const original = context.original?.audio.find((track) => track.language === language && track.status !== 'unavailable');
+    const entries = history.map(({ media }) => ({ id: media.sha256, label: `${media.name} · ${media.sha256.slice(0, 10)}`, url: context.mediaUrl(media) }));
+    if (original?.sha256 && context.currentMedia?.sha256 && original.sha256 !== context.currentMedia.sha256) {
+      entries.push({ id: 'catalogue', label: 'Piste du catalogue', url: original.url });
+    }
+    return entries;
+  }
+
+  function refreshAudio(context) {
+    const currentMedia = context.currentMedia;
+    const track = context.station.studio?.audio?.[language];
+    mediaSource(audio, currentMedia && context.mediaUrl(currentMedia));
+    const baseLine = currentMedia ? track ? audioLabels[track.origin] : 'Piste disponible' : 'Piste manquante';
+    $('studio-audio-note').textContent = currentMedia?.sha256 ? `${baseLine} · SHA-256 ${currentMedia.sha256}` : baseLine;
+    const transcript = context.station.transcripts?.[language];
+    segments = currentMedia?.sha256 && transcript?.audioSha256 === currentMedia.sha256 ? transcript.segments : [];
+    const selected = passages.value;
+    passages.replaceChildren(new Option('Choisir un passage', ''), ...segments.map((segment, index) =>
+      new Option(`${clock(segment.startSeconds)} · ${segment.text.slice(0, 105)}`, String(index))));
+    if (segments[selected]) passages.value = selected;
+    passages.hidden = $('studio-passage-label').hidden = !segments.length || audio.hidden;
+    const previous = versions.value;
+    const history = audioHistory(context);
+    $('studio-audio-history').hidden = !history.length;
+    versions.replaceChildren(...history.map(({ id, label }) => new Option(label, id)));
+    if (history.some(({ id }) => id === previous)) versions.value = previous;
+    mediaSource(comparison, history.find(({ id }) => id === versions.value)?.url);
+    $('studio-restore-audio').disabled = context.station.archived;
+  }
+
+  function refreshVoices(context, reset) {
+    const capabilities = context.studioCapabilities ?? {};
+    availableVoices = capabilities.voices?.[language] ?? [];
+    $('studio-generation').hidden = context.station.archived || !capabilities.translate &&
+      !Object.values(capabilities.voices ?? {}).some((entries) => entries.length);
+    $('studio-translate').hidden = !capabilities.translate || language === 'fr';
+    $('studio-translate-all').hidden = !capabilities.translate;
+    $('studio-synthesize').hidden = !availableVoices.length;
+    $('studio-voice-settings').hidden = !availableVoices.length;
+    const profile = context.draft.studio?.voices?.[language];
+    const chosen = reset ? profile?.id : voice.value;
+    voice.replaceChildren(...availableVoices.map(({ id, label }) => new Option(label ?? id, id)));
+    if (availableVoices.some(({ id }) => id === chosen)) voice.value = chosen;
+    if (reset) speed.value = String(profile?.speed ?? 1);
+    syncSpeed();
+  }
+
+  function syncSpeed() {
+    const model = availableVoices.find(({ id }) => id === voice.value);
+    const adjustable = Number.isFinite(model?.minSpeed) && Number.isFinite(model?.maxSpeed) && model.minSpeed < model.maxSpeed;
+    speed.closest('label').hidden = !adjustable;
+    if (!adjustable) { speed.value = '1'; return; }
+    speed.min = String(model.minSpeed);
+    speed.max = String(model.maxSpeed);
+    speed.step = String(model.step ?? 0.05);
+    speed.value = String(Math.max(model.minSpeed, Math.min(model.maxSpeed, Number(speed.value) || 1)));
+  }
+
+  async function summarize(context, current) {
+    const { station } = context;
+    const entry = station.studio?.narrations?.[language];
+    const track = station.studio?.audio?.[language];
+    const version = station.studio?.translationSources?.[language] ?? {};
+    const currentLang = language;
+    const badges = entry ? [reviewLabels[entry.status], originLabels[entry.origin]] : ['Narration à rédiger'];
+    const [sourceSha, audioTextSha, staleFields] = await Promise.all([
+      entry?.sourceSha256 && studioTextSha256(studioSourceText(station, 'narration')),
+      track?.textSha256 && studioTextSha256(entry?.text ?? ''),
+      Promise.all(Object.entries(version).map(async ([field, { sourceSha256 }]) =>
+        await studioTextSha256(studioSourceText(station, field)) === sourceSha256 ? null : fieldLabels[field])),
+    ]);
+    if (current !== contextIdentity || station !== read()?.station || currentLang !== language) return;
+    if (sourceSha && sourceSha !== entry.sourceSha256) badges.push('Narration à revoir après modification du français');
+    if (audioTextSha && audioTextSha !== track.textSha256) badges.push('Audio lié à une version précédente du texte');
+    if (staleFields.some(Boolean)) badges.push(`Traduction à revoir · ${staleFields.filter(Boolean).join(', ')}`);
+    $('studio-language-status').textContent = badges.join(' · ');
+  }
+
+  function refresh(reset = false) {
+    const context = read();
+    panel.hidden = !context;
+    if (!context) { clearTimeout(pollTimer); contextIdentity = ''; return; }
+    const identity = `${context.station.id}:${language}:${context.station.archived}`;
+    const changed = reset || identity !== contextIdentity;
+    if (changed) {
+      contextIdentity = identity;
+      stopAudioAt = undefined;
+      audio.pause();
+      comparison.pause();
+      job = undefined;
+      generation++;
+      gallery.replaceChildren();
+      $('studio-job-status').textContent = '';
+      report();
+    }
+    if (changed || !narrationDirty()) loadNarration(context.station.studio?.narrations?.[language]);
+    const original = studioSourceText(context.station, 'narration');
+    $('studio-french-text').textContent = original;
+    $('studio-french-reference').hidden = language === 'fr' || !original;
+    for (const control of $('studio-narration-form').elements) {
+      if (control.matches('textarea, select, button')) control.disabled = context.station.archived;
+    }
+    $('studio-import-audio').disabled = context.station.archived;
+    refreshGlossary(context.draft.studio?.glossary ?? [], reset);
+    if (panel.open) refreshAudio(context);
+    else {
+      mediaSource(audio, undefined);
+      mediaSource(comparison, undefined);
+    }
+    refreshVoices(context, changed);
+    void summarize(context, identity).catch(() => undefined);
+    if (changed && panel.open) void monitor();
+  }
+
+  async function selectLanguage(next) {
+    if (next === language) return true;
+    if (narrationDirty() && !window.confirm('Quitter la narration sans enregistrer ?')) {
+      picker.value = language;
+      return false;
+    }
+    language = picker.value = next;
+    refresh();
+    return true;
+  }
+
+  function renderTranslationResult(context, result, article) {
+    const selected = Object.keys(result.translation.fields);
+    const comparison = node('div');
+    comparison.className = 'fields';
+    for (const field of selected) {
+      const current = field === 'narration' ? context.station.studio?.narrations?.[result.language]?.text
+        : context.station.translations?.[result.language]?.fields?.[field];
+      for (const [label, text] of [['Brouillon actuel', current], ['Proposition', result.translation.fields[field]]]) {
+        const view = node('section');
+        view.append(node('h4', `${fieldLabels[field]} · ${label}`), Object.assign(node('p', text || '—'), { className: 'language-reference' }));
+        comparison.append(view);
+      }
+    }
+    const accept = Object.assign(node('button', 'Utiliser cette traduction'), { type: 'button' });
+    accept.addEventListener('click', action(async () => {
+      requireClean();
+      const actual = read();
+      if (!actual || actual.station.id !== context.station.id || actual.station.archived) return;
+      const [source, target] = await Promise.all([
+        studioTranslationSha256(actual.station, selected), studioTargetSha256(actual.station, result.language, selected),
+      ]);
+      if (source !== result.translation.sourceSha256 || target !== result.translation.targetSha256) {
+        throw new Error('Le français ou le brouillon de cette langue a changé. La proposition reste disponible pour comparaison.');
+      }
+      if (!window.confirm(`Utiliser les champs proposés en ${languageNames.of(result.language)} dans le brouillon ? Ils seront à vérifier.`)) return;
+      const hashes = Object.fromEntries(await Promise.all(selected.map(async (field) =>
+        [field, await studioTextSha256(studioSourceText(actual.station, field))])));
+      if (read()?.station !== actual.station) throw new Error('Le brouillon a changé. Vérifiez la proposition avant de recommencer.');
+      mutate((next, station) => {
+        const studio = station.studio ??= {};
+        const sheet = selected.filter((field) => field !== 'narration');
+        if (sheet.length) {
+          const entry = (station.translations ??= {})[result.language] ??= {
+            id: station.id, language: result.language, fields: {}, status: 'review',
+          };
+          const sources = ((studio.translationSources ??= {})[result.language] ??= {});
+          for (const field of sheet) {
+            entry.fields[field] = result.translation.fields[field];
+            sources[field] = { sourceSha256: hashes[field], origin: 'generated' };
+          }
+          entry.status = 'review';
+        }
+        if (selected.includes('narration')) {
+          (studio.narrations ??= {})[result.language] = { text: result.translation.fields.narration, status: 'review',
+            origin: 'generated', sourceSha256: hashes.narration };
+        }
+      }, 'Traduction proposée enregistrée pour relecture.');
+      accept.disabled = true;
+      refresh();
+    }));
+    article.append(comparison, accept);
+  }
+
+  function renderAudioResult(context, result, article) {
+    const player = Object.assign(node('audio'), { controls: true, preload: 'none' });
+    const resource = result.audio.privateUrl ? new URL(result.audio.privateUrl, location.origin) : null;
+    const privateSource = resource?.origin === location.origin && resource.pathname.startsWith('/api/') ? resource.href : undefined;
+    mediaSource(player, privateSource ?? context.mediaUrl({ ...result.audio.media, url: undefined }));
+    article.append(player);
+    if (result.audio.preview) return;
+    const accept = Object.assign(node('button', 'Associer cet audio au brouillon'), { type: 'button' });
+    accept.addEventListener('click', action(async () => {
+      requireClean();
+      const actual = getContext(result.language);
+      if (!actual || actual.station.id !== context.station.id || actual.station.archived) return;
+      const textSha = await studioTextSha256(actual.station.studio?.narrations?.[result.language]?.text ?? '');
+      if (actual.currentMedia?.sha256 !== (result.audio.baseAudioSha256 ?? undefined) || textSha !== result.audio.provenance.textSha256) {
+        throw new Error('Le texte ou la piste a changé. Comparez les versions avant de relancer la génération.');
+      }
+      if (!window.confirm(`Associer la piste ${result.language.toUpperCase()} au brouillon ? Vérifiez ensuite sa transcription.`)) return;
+      if (getContext(result.language)?.station !== actual.station) throw new Error('Le brouillon a changé.');
+      mutate((next, station) => replaceStudioAudio(station, result.language, result.audio.media, result.audio.provenance),
+        'Piste prête à être relue avec sa transcription.');
+      accept.disabled = true;
+      refresh();
+    }));
+    article.append(accept);
+  }
+
+  function renderJob(context, next) {
+    job = next;
+    const status = $('studio-job-status');
+    status.textContent = next ? jobLabels[next.status] ?? 'Traitement enregistré' : '';
+    gallery.replaceChildren();
+    if (pending(next) && cancelJob) {
+      const button = Object.assign(node('button', 'Annuler le traitement'), { type: 'button' });
+      button.addEventListener('click', action(async () => {
+        await cancelJob({ station: context.station.id, id: next.id });
+        await monitor();
+      }));
+      gallery.append(button);
+    }
+    for (const result of next?.results ?? []) {
+      if (!LANGUAGES.includes(result.language)) continue;
+      const article = node('article');
+      article.append(node('h4', languageNames.of(result.language)));
+      if (result.error) article.append(node('p', result.error));
+      else if (result.language !== 'fr' && result.translation?.fields &&
+          Object.keys(result.translation.fields).every((field) => STUDIO_TRANSLATION_FIELDS.includes(field))) {
+        renderTranslationResult(context, result, article);
+      } else if (result.audio?.media) renderAudioResult(context, result, article);
+      gallery.append(article);
+    }
+  }
+
+  async function monitor() {
+    clearTimeout(pollTimer);
+    const context = read();
+    if (!readJob || !context || !panel.open || $('studio-generation').hidden) return;
+    const request = ++generation;
+    try {
+      const next = await readJob({ station: context.station.id, ...(job?.id ? { id: job.id } : {}) });
+      if (request !== generation || read()?.station.id !== context.station.id) return;
+      renderJob(read(), next);
+      if (pending(next)) pollTimer = setTimeout(monitor, 3500);
+    } catch (error) {
+      if (request !== generation) return;
+      $('studio-job-status').textContent = error.message;
+      if (pending(job)) pollTimer = setTimeout(monitor, 6000);
+    }
+  }
+
+  async function generate(operation, languages) {
+    const context = read();
+    requireClean();
+    if (requesting || pending(job)) throw new Error('Attendez la fin du traitement en cours pour cette station.');
+    const selected = fields();
+    if (operation === 'translate' && (!selected.length || selected.some((field) => !studioSourceText(context.station, field).trim()))) {
+      throw new Error('Cochez les champs à traduire et renseignez leur contenu français.');
+    }
+    if (operation !== 'translate' && !context.station.studio?.narrations?.[language]?.text?.trim()) {
+      throw new Error('Enregistrez d’abord la narration dans cette langue.');
+    }
+    const request = ++generation;
+    const options = operation === 'translate' ? { fields: selected } : { voice: { id: voice.value, speed: Number(speed.value) } };
+    requesting = true;
+    try {
+      const next = await startJob({ station: context.station.id, operation, languages, ...options });
+      if (generation !== request) return;
+      renderJob(read(), next);
+      await monitor();
+    } finally { requesting = false; }
+  }
+
+  picker.addEventListener('change', () => void selectLanguage(picker.value));
+  panel.addEventListener('toggle', () => {
+    refresh();
+    if (panel.open) void monitor();
+    else clearTimeout(pollTimer);
+  });
+  narration.addEventListener('input', () => {
+    if (narration.value !== savedNarration.text && review.value === 'validated') review.value = 'review';
+  });
+  $('studio-discard').addEventListener('click', () => loadNarration(read()?.station.studio?.narrations?.[language]));
+  $('studio-narration-form').addEventListener('submit', action(async () => {
+    const context = read();
+    const currentLanguage = language;
+    const previous = context.station.studio?.narrations?.[currentLanguage];
+    const value = narration.value.trim();
+    const status = review.value;
+    if (!value && previous && !window.confirm('Retirer la narration du brouillon pour cette langue ?')) return;
+    const origin = previous?.origin === 'generated' && previous.text !== value ? 'edited' : previous?.origin ?? 'manual';
+    const sourceSha256 = previous?.sourceSha256 && status === 'validated'
+      ? await studioTextSha256(studioSourceText(context.station, 'narration')) : previous?.sourceSha256;
+    if (language !== currentLanguage || read()?.station !== context.station) throw new Error('La station ou la langue a changé.');
+    mutate((next, station) => {
+      const narrations = ((station.studio ??= {}).narrations ??= {});
+      if (value) narrations[currentLanguage] = { text: value, status, origin, ...(sourceSha256 ? { sourceSha256 } : {}) };
+      else delete narrations[currentLanguage];
+    }, 'Narration enregistrée dans le brouillon.');
+    loadNarration(read()?.station.studio?.narrations?.[language]);
+    refresh();
+  }));
+  $('studio-import-audio').addEventListener('click', action(() => { requireClean(); importAudio(language); }));
+  $('studio-edit-timings').addEventListener('click', action(() => { requireClean(); openTimings(language); }));
+  versions.addEventListener('change', () => {
+    const context = read();
+    mediaSource(comparison, audioHistory(context).find(({ id }) => id === versions.value)?.url);
+  });
+  $('studio-restore-audio').addEventListener('click', action(() => {
+    requireClean();
+    if (!versions.value || !window.confirm('Rétablir cette piste uniquement dans le brouillon ?')) return;
+    const hash = versions.value === 'catalogue' ? undefined : versions.value;
+    mutate((next, station) => restoreStudioAudio(station, language, hash), 'Piste rétablie dans le brouillon.');
+  }));
+  audio.addEventListener('timeupdate', () => {
+    $('studio-audio-time').textContent = `${clock(audio.currentTime)} / ${clock(audio.duration)}`;
+    if (stopAudioAt !== undefined && audio.currentTime >= stopAudioAt) {
+      audio.pause();
+      stopAudioAt = undefined;
+    }
+  });
+  audio.addEventListener('loadedmetadata', () => {
+    $('studio-audio-time').textContent = `${clock(audio.currentTime)} / ${clock(audio.duration)}`;
+  });
+  passages.addEventListener('change', action(async () => {
+    const segment = segments[passages.value];
+    if (!segment) return;
+    audio.currentTime = segment.startSeconds;
+    stopAudioAt = Number.isFinite(segment.endSeconds) ? segment.endSeconds : undefined;
+    await audio.play();
+  }));
+  voice.addEventListener('change', syncSpeed);
+  $('studio-default-voice').addEventListener('click', action(() => {
+    requireClean();
+    const profile = { id: voice.value, speed: Number(speed.value) };
+    mutate((next) => (((next.studio ??= {}).voices ??= {})[language] = profile), 'Profil vocal du musée enregistré.');
+  }));
+  $('studio-translate').addEventListener('click', action(() => generate('translate', [language])));
+  $('studio-translate-all').addEventListener('click', action(() => generate('translate', LANGUAGES.filter((id) => id !== 'fr'))));
+  $('studio-synthesize').addEventListener('click', action(() => generate('synthesize', [language])));
+  $('studio-preview-voice').addEventListener('click', action(() => generate('preview', [language])));
+  for (const element of [glossarySelect, glossaryLanguage]) {
+    element.addEventListener('change', () => {
+      if (glossaryDirty() && !window.confirm('Quitter les modifications du glossaire sans les enregistrer ?')) {
+        glossarySelect.value = savedGlossarySelection.index;
+        glossaryLanguage.value = savedGlossarySelection.language;
+        return;
+      }
+      loadGlossaryInputs(glossarySelect.value === '' ? -1 : Number(glossarySelect.value), glossaryLanguage.value);
+    });
+  }
+  $('studio-glossary-form').addEventListener('submit', action(() => {
+    const { term, translation, pronunciation, preserve } = glossaryInputs();
+    const index = glossarySelect.value === '' ? glossary.length : Number(glossarySelect.value);
+    if (index >= STUDIO_GLOSSARY_LIMIT) throw new Error(`Le glossaire peut contenir ${STUDIO_GLOSSARY_LIMIT} termes.`);
+    const lang = glossaryLanguage.value;
+    const previous = glossary[index];
+    const next = { ...previous, term, preserve, translations: { ...previous?.translations }, pronunciations: { ...previous?.pronunciations } };
+    for (const [field, value] of [['translations', translation], ['pronunciations', pronunciation]]) {
+      if (value.trim()) next[field][lang] = value.trim();
+      else delete next[field][lang];
+    }
+    mutate((draft) => (((draft.studio ??= {}).glossary ??= [])[index] = next), 'Terme enregistré dans le glossaire.');
+    refreshGlossary(read().draft.studio?.glossary ?? [], true);
+    loadGlossaryInputs(index, lang);
+  }));
+  $('studio-remove-term').addEventListener('click', action(() => {
+    if (!glossary[glossarySelect.value] || !window.confirm('Retirer ce terme du glossaire ?')) return;
+    mutate((draft) => draft.studio.glossary.splice(Number(glossarySelect.value), 1), 'Terme retiré du glossaire.');
+    refreshGlossary(read().draft.studio?.glossary ?? [], true);
+  }));
+  return { refresh, dirty, askLeave, openLanguage: async (target) => {
+    if (!await selectLanguage(target)) return false;
+    panel.open = true;
+    picker.focus();
+    return true;
+  } };
+}

@@ -16,6 +16,14 @@
 .connection-return { display: inline-block; margin-block-start: .5rem; color: var(--teal); }
 #connection-status[data-error] { color: #8b331d; }
 .language-reference { overflow-wrap: anywhere; white-space: pre-line; }
+#narration-studio > section { margin-block: 1.15rem; }
+#narration-studio audio { display: block; width: 100%; margin-block: .35rem; }
+#narration-studio textarea { width: 100%; }
+#narration-studio details:not(:first-child) { margin-block: .55rem; }
+#narration-studio .studio-options { display: flex; flex-wrap: wrap; gap: .3rem 1rem; }
+#narration-studio .studio-options label { display: flex; align-items: center; gap: .35rem; }
+#narration-studio fieldset { margin-block: .4rem; }
+#narration-studio article { border-inline-start: .2rem solid var(--line); padding-inline: .7rem; margin-block: .65rem; }
 .transcript-row { border: 1px solid var(--line); margin: 0 0 .75rem; padding: .75rem; min-inline-size: 0; }
 .transcript-row legend { font-weight: 650; }
 .transcript-row textarea, #transcript-reference { width: 100%; }

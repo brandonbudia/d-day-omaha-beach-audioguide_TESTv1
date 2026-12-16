@@ -17,7 +17,7 @@ function partName(key, index) { return `${key}-${index + 1}.dday-media`; }
 
 function mediaParts(draft) {
   const media = new Map();
-  for (const proposal of draftMedia(draft)) {
+  for (const proposal of draftMedia(draft, { includeHistory: true })) {
     const previous = media.get(proposal.sha256);
     if (previous && (previous.bytes !== proposal.bytes || previous.mime !== proposal.mime)) {
       throw new Error('Un même média a des métadonnées contradictoires.');

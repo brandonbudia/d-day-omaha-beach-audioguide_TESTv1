@@ -7,6 +7,41 @@ import { getMediaResource } from '../../src/data/mediaCatalog';
 import type { MuseumImageSlot, PublishedMuseumSettings } from '../../src/data/museumContent';
 import { inspectEditorialMp3 } from './audio-duration';
 import { reviewCandidateLanguages, type EditorialLanguageDraft } from './candidate-language-plugin';
+type ByLanguage<T> = Partial<Record<SupportedLanguage, T>>;
+type StudioOrigin = 'manual' | 'generated' | 'edited';
+export type EditorialMedia = {
+  kind: 'image' | 'audio';
+  language: string | null;
+  name: string;
+  mime: string;
+  bytes: number;
+  sha256: string;
+  credit: string;
+};
+export type StudioVoice = { id: string; speed: number };
+export type StudioAudio = {
+  sha256: string;
+  origin: 'generated' | 'edited' | 'imported';
+  textSha256?: string;
+  fromAudioSha256?: string;
+  engine?: string;
+  voice?: string;
+  speed?: number;
+  durationSeconds?: number;
+};
+export type StudioGlossary = {
+  term: string;
+  preserve: boolean;
+  translations?: ByLanguage<string>;
+  pronunciations?: ByLanguage<string>;
+};
+type StudioNarration = { text: string; status: 'draft' | 'review' | 'validated'; origin: StudioOrigin; sourceSha256?: string };
+type StudioStation = {
+  narrations?: ByLanguage<StudioNarration>;
+  translationSources?: ByLanguage<Partial<Record<'title' | 'subtitle' | 'description' | 'sector', { sourceSha256: string; origin: StudioOrigin }>>>;
+  audio?: ByLanguage<StudioAudio>;
+  audioHistory?: ByLanguage<{ media: EditorialMedia; provenance?: StudioAudio }[]>;
+};
 export interface EditorialDraft {
   version: number;
   base: string;
@@ -17,19 +52,13 @@ export interface EditorialDraft {
     description: string;
     sector: string;
     archived: boolean;
-    media: {
-      kind: 'image' | 'audio';
-      language: string | null;
-      name: string;
-      mime: string;
-      bytes: number;
-      sha256: string;
-      credit: string;
-    }[];
+    media: EditorialMedia[];
+    studio?: StudioStation;
   })[];
   museum?: Omit<PublishedMuseumSettings, 'media'> & {
     media?: Partial<Record<MuseumImageSlot, EditorialDraft['stations'][number]['media'][number]>>;
   };
+  studio?: { glossary?: StudioGlossary[]; voices?: ByLanguage<StudioVoice> };
 }
 export type MediaPath = (sha256: string) => Promise<string>;
 export type CandidateBuilder = (input: { outputDirectory: string; draft: EditorialDraft; mediaPath: MediaPath; previousOutputDirectory?: string }) => Promise<unknown>;

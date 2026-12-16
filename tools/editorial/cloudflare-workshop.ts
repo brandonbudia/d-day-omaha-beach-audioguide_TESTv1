@@ -12,7 +12,7 @@ import { serveStatisticsAdmin, type StatisticsDatabase } from './statistics';
 
 const workshopOrigin = 'https://dday-editorial-testv1.brandonbudia19.workers.dev';
 const visitorOrigin = 'https://dday-audioguide-testv1.brandonbudia19.workers.dev';
-const files = new Set(['/index.html', '/editor.css', '/editor.mjs', '/draft.mjs', '/media.mjs', '/language-editor.mjs', '/backup.mjs', '/backup-editor.mjs', '/museum-editor.mjs', '/statistics-dashboard.mjs']);
+const files = new Set(['/index.html', '/editor.css', '/editor.mjs', '/draft.mjs', '/media.mjs', '/language-editor.mjs', '/backup.mjs', '/backup-editor.mjs', '/museum-editor.mjs', '/statistics-dashboard.mjs', '/studio-editor.mjs']);
 const media = new Set(editorialCatalog.stations.flatMap((station) => [
   station.imageUrl, ...station.photos.map((photo) => photo.url),
   ...station.audio.filter((audio) => audio.status !== 'unavailable').flatMap(({ url }) => [url, url.split('?')[0]]),

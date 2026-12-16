@@ -287,6 +287,86 @@
           <p id="language-readiness-status" role="status" class="muted"></p>
           <ul id="language-readiness-list" class="language-readiness-list"></ul>
         </details>
+        <details class="media" id="narration-studio" hidden>
+          <summary>Studio multilingue</summary>
+          <label for="studio-language">Langue de travail</label>
+          <select id="studio-language"></select>
+          <p id="studio-language-status" class="muted" role="status"></p>
+          <form id="studio-narration-form">
+            <label for="studio-narration">Texte de narration</label>
+            <textarea id="studio-narration" rows="8"></textarea>
+            <details id="studio-french-reference" hidden>
+              <summary>Texte français de référence</summary>
+              <p id="studio-french-text" class="language-reference"></p>
+            </details>
+            <div class="form-actions">
+              <label>État du texte<select id="studio-narration-status">
+                <option value="draft">Brouillon</option><option value="review">À vérifier</option><option value="validated">Validé</option>
+              </select></label>
+              <button type="submit" class="primary">Enregistrer la narration</button>
+              <button type="button" id="studio-discard">Annuler les modifications</button>
+            </div>
+          </form>
+
+          <section id="studio-generation" aria-labelledby="studio-generation-title" hidden>
+            <h3 id="studio-generation-title">Traduction et synthèse vocale</h3>
+            <div class="form-actions">
+              <button type="button" id="studio-translate">Traduire cette langue</button>
+              <button type="button" id="studio-translate-all">Traduire dans toutes les langues</button>
+              <button type="button" id="studio-synthesize">Générer l’audio</button>
+            </div>
+            <details id="studio-generation-options">
+              <summary>Réglages de génération</summary>
+              <fieldset><legend>Champs à traduire</legend><div class="studio-options" id="studio-translation-fields"></div></fieldset>
+              <div id="studio-voice-settings" class="fields" hidden>
+                <label>Voix<select id="studio-voice"></select></label>
+                <label>Vitesse de narration<input id="studio-speed" type="number" min="0.5" max="2" step="0.05" value="1" inputmode="decimal"></label>
+                <button type="button" id="studio-preview-voice">Tester un extrait</button>
+                <button type="button" id="studio-default-voice">Enregistrer cette voix par défaut</button>
+              </div>
+            </details>
+            <p id="studio-job-status" role="status" class="muted"></p>
+            <div id="studio-proposals"></div>
+          </section>
+
+          <section aria-labelledby="studio-audio-title">
+            <h3 id="studio-audio-title">Écouter et comparer</h3>
+            <p id="studio-audio-note" class="muted"></p>
+            <audio id="studio-audio" controls preload="metadata" aria-label="Piste actuelle" hidden></audio>
+            <p id="studio-audio-time" class="muted"></p>
+            <label id="studio-passage-label" for="studio-passage" hidden>Repère associé à la piste</label>
+            <select id="studio-passage" hidden></select>
+            <div class="form-actions">
+              <button type="button" id="studio-edit-timings">Ouvrir la transcription</button>
+              <button type="button" id="studio-import-audio">Importer un MP3</button>
+            </div>
+            <details id="studio-audio-history" hidden>
+              <summary>Versions précédentes</summary>
+              <label>Version à comparer<select id="studio-audio-version"></select></label>
+              <audio id="studio-audio-previous" controls preload="metadata" aria-label="Piste de comparaison"></audio>
+              <div class="form-actions"><button type="button" id="studio-restore-audio">Rétablir cette piste dans le brouillon</button></div>
+            </details>
+          </section>
+
+          <details id="studio-glossary">
+            <summary>Glossaire du musée</summary>
+            <form id="studio-glossary-form">
+              <label>Terme à éditer<select id="studio-glossary-entry"></select></label>
+              <div class="fields">
+                <label>Nom ou expression<input id="studio-glossary-term" maxlength="120" required></label>
+                <label>Langue du réglage<select id="studio-glossary-language"></select></label>
+                <label>Traduction préférée<input id="studio-glossary-translation" maxlength="160"></label>
+                <label>Prononciation à transmettre<input id="studio-glossary-pronunciation" maxlength="160"></label>
+              </div>
+              <div class="studio-options"><label><input id="studio-glossary-preserve" type="checkbox"> Conserver le terme original dans les traductions</label></div>
+              <div class="form-actions">
+                <button type="submit" class="primary">Enregistrer le terme</button>
+                <button type="button" id="studio-remove-term" hidden>Retirer ce terme</button>
+              </div>
+            </form>
+          </details>
+          <p id="studio-feedback" role="status" class="muted"></p>
+        </details>
         <details class="media" id="language-panel">
           <summary>Langues et transcriptions</summary>
           <label for="editor-language">Langue à éditer</label>
