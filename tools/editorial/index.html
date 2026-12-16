@@ -43,6 +43,105 @@
           <p role="status" aria-live="polite"></p>
         </form>
       </details>
+      <details class="publication" id="statistics-panel" hidden>
+        <summary>Statistiques</summary>
+        <div class="statistics-body">
+          <p class="muted" id="statistics-coverage"></p>
+          <form id="statistics-filters">
+            <div class="statistics-filters">
+              <label>Période
+                <select name="period">
+                  <option value="today">Aujourd’hui</option>
+                  <option value="week">7 derniers jours</option>
+                  <option value="month" selected>30 derniers jours</option>
+                  <option value="quarter">3 derniers mois</option>
+                  <option value="year">Cette année</option>
+                  <option value="custom">Période personnalisée</option>
+                </select>
+              </label>
+              <label>Station<select name="station"><option value="">Toutes les stations</option></select></label>
+              <label>Langue<select name="language"><option value="">Toutes les langues</option></select></label>
+              <label>Connexion
+                <select name="network">
+                  <option value="">Toutes les utilisations</option>
+                  <option value="online">En ligne</option>
+                  <option value="offline">Hors connexion</option>
+                  <option value="unknown">Indéterminée</option>
+                </select>
+              </label>
+              <label data-statistics-custom hidden>Du<input name="from" type="date"></label>
+              <label data-statistics-custom hidden>Au<input name="to" type="date"></label>
+            </div>
+            <div class="transfer">
+              <label class="save-option"><input name="compare" type="checkbox"> Comparer avec la période précédente</label>
+              <button class="primary" type="submit">Appliquer les filtres</button>
+            </div>
+          </form>
+          <p class="statistics-status" id="statistics-status" role="status" aria-live="polite"></p>
+          <div id="statistics-content" hidden>
+            <section aria-labelledby="statistics-overview-heading">
+              <h2 id="statistics-overview-heading">Vue d’ensemble</h2>
+              <dl class="statistics-cards" id="statistics-snapshot"></dl>
+              <div id="statistics-overview"></div>
+              <p class="muted">Les chiffres décrivent les actions reçues des visiteurs qui ont accepté la collecte. Une absence de reconnexion ou la suppression des données du navigateur peut laisser des actions manquantes.</p>
+              <p class="muted">Les sessions sont classées au démarrage. Les durées dépendent de la connexion observée pendant la lecture. Le total inclut les actions dont la connexion est indéterminée.</p>
+              <p class="muted">La durée moyenne rapporte le temps d’écoute aux lectures commencées sur la période. Le taux de complétion rattache chaque fin confirmée au jour et à la connexion du début de la lecture.</p>
+              <p class="muted" id="statistics-comparison" hidden></p>
+            </section>
+            <section aria-labelledby="statistics-trend-heading">
+              <div class="statistics-section-head">
+                <h2 id="statistics-trend-heading">Évolution</h2>
+                <label>Indicateur<select id="statistics-trend-metric"></select></label>
+              </div>
+              <div id="statistics-chart"></div>
+            </section>
+            <details class="statistics-group">
+              <summary>Classement des stations</summary>
+              <div class="statistics-section-head">
+                <label>Trier par
+                  <select id="statistics-ranking">
+                    <option value="consultations">Consultations</option>
+                    <option value="starts">Lectures commencées</option>
+                    <option value="listenMs">Temps d’écoute</option>
+                  </select>
+                </label>
+              </div>
+              <div id="statistics-stations"></div>
+            </details>
+            <details class="statistics-group">
+              <summary>Utilisation par langue</summary>
+              <div id="statistics-languages"></div>
+            </details>
+            <details class="statistics-group">
+              <summary>Utilisation hors connexion</summary>
+              <div id="statistics-network"></div>
+            </details>
+            <form class="statistics-export" id="statistics-export">
+              <label>Exporter la période
+                <select name="scope">
+                  <option value="overview">Vue d’ensemble</option>
+                  <option value="stations">Par station</option>
+                  <option value="languages">Par langue</option>
+                  <option value="days">Par jour</option>
+                </select>
+              </label>
+              <button type="submit">Télécharger le CSV</button>
+            </form>
+          </div>
+          <details class="statistics-group">
+            <summary>Paramètres des statistiques</summary>
+            <form id="statistics-settings">
+              <label class="save-option"><input name="enabled" type="checkbox" disabled> Activer la collecte avec l’accord du visiteur</label>
+              <p class="muted" id="statistics-consent-lock" hidden>La collecte pourra être activée après validation de la configuration de confidentialité.</p>
+              <label>Conservation des données reçues<select name="retentionDays" disabled></select></label>
+              <p class="muted" id="statistics-storage"></p>
+              <p class="muted">Le refus et le retrait du consentement laissent toutes les fonctionnalités de l’audioguide accessibles. Les appareils qui restent hors ligne peuvent conserver des actions encore inconnues du tableau de bord.</p>
+              <button type="submit" disabled>Enregistrer les paramètres</button>
+            </form>
+            <p class="statistics-status" id="statistics-settings-status" role="status" aria-live="polite"></p>
+          </details>
+        </div>
+      </details>
       <details class="publication" id="publication" hidden>
         <summary id="publication-label">Vérification et versions locales</summary>
         <div class="publication-grid">
