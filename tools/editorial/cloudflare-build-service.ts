@@ -1,13 +1,14 @@
 import { createCloudflareBuildJobs, buildAudience, buildId } from './cloudflare-build-jobs';
 import { createGitHubBuildIdentity } from './github-build-identity';
 import { createCloudflareMedia } from './cloudflare-media';
-import { isVisitorAsset, visitorAssetConfiguration } from './visitor-assets';
+import { isVisitorAsset, statisticsCollectorBinding, visitorAssetsWithStatistics } from './visitor-assets';
 import { editorialCatalog } from './catalogue';
 import { draftMedia } from './draft.mjs';
 import type { DraftDatabase } from './d1-draft';
 import type { EditorialDraft } from './releases';
 import { verifiesPrivateVersion } from './cloudflare-version-preview';
 import { acousticReference, maxAcousticResultBytes, type AcousticRequest, type reviewAcousticEvidence } from './acoustic-alignment';
+import type { StatisticsDatabase } from './statistics';
 
 const provider = 'https://api.cloudflare.com/client/v4/accounts/99c7ae1f863e0451d885182a87552902/workers';
 const visitorScript = '/scripts/dday-audioguide-testv1';
@@ -19,7 +20,7 @@ const verifyIdentity = createGitHubBuildIdentity();
 type Asset = { hash: string; size: number };
 type Upload = { upload_token: string | null; completion_token: string | null; audio_lengths: string };
 type Environment = { EDITORIAL_DRAFTS?: DraftDatabase; MEDIA_STORAGE_URL?: string; MEDIA_STORAGE_KEY?: string;
-  TESTV1_PUBLICATION_TOKEN?: string; TESTV1_PREVIEW_PROTECTED?: string };
+  TESTV1_PUBLICATION_TOKEN?: string; TESTV1_PREVIEW_PROTECTED?: string; STATISTICS_DB?: StatisticsDatabase };
 
 const reply = (value: object, status = 200) => Response.json(value, { status, headers: { 'Cache-Control': 'private, no-store' } });
 class CloudflareBuildRequestError extends Error {
@@ -150,10 +151,12 @@ export async function serveCloudflareBuild(request: Request, env: Environment, v
       return reply({ error: 'Private version URLs are not available', code: 'private-preview' }, 503);
     }
     const form = new FormData();
+    const statistics = !!env.STATISTICS_DB;
     form.set('metadata', JSON.stringify({ main_module: 'visitor.mjs', compatibility_date: '2026-12-07',
       annotations: { 'workers/message': `TESTv1 · GitHub Actions ${runId}` }, bindings: [{ name: 'ASSETS', type: 'assets' },
-        { name: 'VISITOR_AUDIO_LENGTHS', type: 'json', json: JSON.parse(upload.audio_lengths) }],
-      assets: { jwt: upload.completion_token, config: visitorAssetConfiguration } }));
+        { name: 'VISITOR_AUDIO_LENGTHS', type: 'json', json: JSON.parse(upload.audio_lengths) },
+        ...(statistics ? [statisticsCollectorBinding] : [])],
+      assets: { jwt: upload.completion_token, config: visitorAssetsWithStatistics(statistics) } }));
     form.set('visitor.mjs', new Blob([visitorModule], { type: 'application/javascript+module' }), 'visitor.mjs');
     const version = await cloudflare<{ id: string }>(visitorScript + '/versions', publisher, { method: 'POST', body: form });
     const job = await jobs.finish(id, commit, runId, attempt, version.id, deployed[0].version_id);

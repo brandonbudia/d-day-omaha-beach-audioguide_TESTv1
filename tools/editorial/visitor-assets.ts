@@ -11,6 +11,16 @@ export const visitorAssetConfiguration = {
 `,
 };
 
+export const statisticsCollectorBinding = {
+  name: 'STATISTICS_COLLECTOR', type: 'service',
+  service: 'dday-editorial-testv1', entrypoint: 'StatisticsCollector',
+};
+
+export function visitorAssetsWithStatistics(statistics: boolean) {
+  return statistics ? { ...visitorAssetConfiguration,
+    run_worker_first: [...visitorAssetConfiguration.run_worker_first, '/api/statistics'] } : visitorAssetConfiguration;
+}
+
 export function isVisitorAsset(path: string, audio: ReadonlySet<string>) {
   if (!/^\/[A-Za-z0-9._/-]+$/.test(path) || path.split('/').slice(1).some(segment => !segment || segment === '.' || segment === '..')) return false;
   return ['/index.html', '/manifest.json', '/robots.txt', '/fonts/opendyslexic/OFL.txt'].includes(path) ||

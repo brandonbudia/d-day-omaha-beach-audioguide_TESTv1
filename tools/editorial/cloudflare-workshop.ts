@@ -8,10 +8,11 @@ import { codeCommit, createCloudflareBuildJobs, createGitHubBuildDispatch } from
 import { verifiesPrivateVersion, versionPreviewUrl } from './cloudflare-version-preview';
 import { acousticReference, acousticSelection, maxAcousticBytes, type AcousticRequest } from './acoustic-alignment';
 import type { EditorialDraft } from './releases';
+import { serveStatisticsAdmin, type StatisticsDatabase } from './statistics';
 
 const workshopOrigin = 'https://dday-editorial-testv1.brandonbudia19.workers.dev';
 const visitorOrigin = 'https://dday-audioguide-testv1.brandonbudia19.workers.dev';
-const files = new Set(['/index.html', '/editor.css', '/editor.mjs', '/draft.mjs', '/media.mjs', '/language-editor.mjs', '/backup.mjs', '/backup-editor.mjs', '/museum-editor.mjs']);
+const files = new Set(['/index.html', '/editor.css', '/editor.mjs', '/draft.mjs', '/media.mjs', '/language-editor.mjs', '/backup.mjs', '/backup-editor.mjs', '/museum-editor.mjs', '/statistics-dashboard.mjs']);
 const media = new Set(editorialCatalog.stations.flatMap((station) => [
   station.imageUrl, ...station.photos.map((photo) => photo.url),
   ...station.audio.filter((audio) => audio.status !== 'unavailable').flatMap(({ url }) => [url, url.split('?')[0]]),
@@ -29,6 +30,8 @@ type Env = {
   TESTV1_WORKFLOW_COMMIT?: string;
   TESTV1_GITHUB_ACTIONS_TOKEN?: string;
   TESTV1_PREVIEW_PROTECTED?: string;
+  STATISTICS_DB?: StatisticsDatabase;
+  STATISTICS_PRIVACY_APPROVED?: string;
 };
 
 export function visitorHomeUrl(value = visitorOrigin) {
@@ -65,6 +68,9 @@ async function serve(request: Request, env: Env, context: Context) {
 
   if ((request.method === 'POST' || request.method === 'PUT') && url.pathname.startsWith('/api/') && request.headers.get('Origin') !== url.origin) {
     return Response.json({ error: 'Origine refusée.' }, { status: 403 });
+  }
+  if (url.pathname === '/api/statistics') {
+    return serveStatisticsAdmin(request, env.STATISTICS_DB, { allowEnable: env.STATISTICS_PRIVACY_APPROVED === 'true' });
   }
   const database = env.EDITORIAL_DRAFTS;
   const mediaStore = database && env.MEDIA_STORAGE_URL && env.MEDIA_STORAGE_KEY
@@ -162,6 +168,7 @@ async function serve(request: Request, env: Env, context: Context) {
     const shared = database && !head ? await readSharedDraft(database) : undefined;
     const deployment = shared && publication ? await publication.state(shared.revision).catch(() => undefined) : undefined;
     return reply(200, JSON.stringify({ enabled: !!database, cloudflareDraftScope, visitorUrl: visitorHomeUrl(env.VISITOR_HOME_URL),
+      cloudflareStatistics: !!env.STATISTICS_DB,
       ...(shared && { ...shared, cloudflareSharedDrafts: true, cloudflareMedia: !!mediaStore, versions: [], active: null, unreadable: [],
         canBuild: !!buildJobs, canAlign: !!(buildJobs && mediaStore), build: build ?? null, previewVersion: candidate?.public_version ?? null, canPreview: !!candidate,
         canActivate: false, ...deployment }) }),

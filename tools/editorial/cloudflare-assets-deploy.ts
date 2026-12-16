@@ -22,14 +22,22 @@ if ((!stage && process.argv.length !== 4) || !isAbsolute(configPath) || !isAbsol
 }
 const config = JSON.parse(await readFile(configPath, 'utf8'));
 const workshop = config.name === 'dday-editorial-testv1';
-const database = config.d1_databases?.[0];
+const [database, statistics] = config.d1_databases ?? [];
 if ((!workshop && config.name !== 'dday-audioguide-testv1') || (workshop && stage) || config.preview_urls !== false ||
     config.workers_dev !== true || config.routes || (workshop ? config.assets || config.main !== 'worker.mjs' : config.assets?.directory !== './visitor')) {
   throw new Error('La configuration ne correspond pas au déploiement TESTv1 attendu.');
 }
-if (config.d1_databases && (!workshop || config.d1_databases.length !== 1 || database.binding !== 'EDITORIAL_DRAFTS' ||
+if (config.d1_databases && (!workshop || !database || config.d1_databases.length > 2 || database.binding !== 'EDITORIAL_DRAFTS' ||
     database.database_name !== 'dday-editorial-testv1-drafts' || database.database_id !== '4f588761-c383-4e34-b605-0833e1e48254')) {
   throw new Error('Liaison D1 hors du périmètre TESTv1.');
+}
+if (statistics && (statistics.binding !== 'STATISTICS_DB' || statistics.database_name !== 'dday-testv1-statistics' ||
+    !versionId.test(statistics.database_id) || statistics.database_id === database.database_id)) {
+  throw new Error('Liaison D1 statistique hors du périmètre TESTv1.');
+}
+if (config.vars?.STATISTICS_PRIVACY_APPROVED !== undefined &&
+    (!workshop || !statistics || config.vars.STATISTICS_PRIVACY_APPROVED !== 'true')) {
+  throw new Error('La collecte publique exige une base statistique distincte et une configuration validée.');
 }
 if (config.vars?.TESTV1_WORKFLOW_COMMIT !== undefined && (!workshop || !codeCommit.test(config.vars.TESTV1_WORKFLOW_COMMIT))) {
   throw new Error('Le commit du workflow TESTv1 doit être une empreinte Git complète.');
@@ -184,6 +192,10 @@ const metadata = {
         ...(config.vars?.TESTV1_WORKFLOW_COMMIT ? [{ name: 'TESTV1_WORKFLOW_COMMIT', type: 'plain_text', text: config.vars.TESTV1_WORKFLOW_COMMIT }] : []),
         ...(config.vars?.TESTV1_PREVIEW_PROTECTED === 'true' ? [{ name: 'TESTV1_PREVIEW_PROTECTED', type: 'plain_text', text: 'true' }] : []),
         ...(database ? [{ name: 'EDITORIAL_DRAFTS', type: 'd1', id: database.database_id }] : []),
+        ...(statistics ? [{ name: 'STATISTICS_DB', type: 'd1', id: statistics.database_id }] : []),
+        ...(config.vars?.STATISTICS_PRIVACY_APPROVED === 'true' ? [
+          { name: 'STATISTICS_PRIVACY_APPROVED', type: 'plain_text', text: 'true' },
+        ] : []),
       ],
       keep_assets: false, keep_bindings: ['secret_text'], observability: { enabled: false } }
     : { assets: { jwt: visitorAssets!.jwt, config: visitorAssetConfiguration }, main_module: 'visitor.mjs',

@@ -3,6 +3,7 @@ import { inspectMedia } from './media.mjs';
 import { setupLanguageEditor } from './language-editor.mjs';
 import { setupBackupEditor } from './backup-editor.mjs';
 import { setupMuseumEditor } from './museum-editor.mjs';
+import { setupStatisticsDashboard } from './statistics-dashboard.mjs';
 
 const $ = (id) => document.getElementById(id);
 const form = $('station-form');
@@ -13,6 +14,7 @@ let catalog, baseline, draft, storageKey, selected;
 let archived = false;
 let studio;
 let museumEditor;
+let statisticsDashboard;
 let cloudflareVisitorUrl;
 let pendingSaves = 0;
 let saveChain = Promise.resolve();
@@ -121,6 +123,7 @@ function changeDraft(change, message) {
 function render() {
   renderPublication();
   museumEditor?.refresh();
+  statisticsDashboard?.setStations(draft.stations);
   const changes = summarizeDraft(draft, catalog);
   const activeCount = draft.stations.length - changes.archived.length;
   $('summary').textContent = `${activeCount} actives · ${changes.archived.length} archivées · ${changes.created.length} nouvelles · ${changes.edited.length} modifiées · ${changes.mediaCount} média(s) proposé(s)${changes.reordered ? ' · ordre modifié' : ''}. ${sharedDraft() ? 'Brouillon partagé.' : 'Brouillon local.'}`;
@@ -1014,6 +1017,11 @@ try {
     },
   });
   museumPanel.hidden = false;
+  if (studio?.cloudflareStatistics) {
+    const panel = $('statistics-panel');
+    statisticsDashboard = setupStatisticsDashboard({ panel, api, stations: draft.stations });
+    panel.hidden = false;
+  }
   selected = draft.stations.find((station) => !station.archived)?.id;
   $('audio-language').replaceChildren(...LANGUAGES.map((id) => new Option(languageNames.of(id), id)));
   $('catalog').hidden = false;

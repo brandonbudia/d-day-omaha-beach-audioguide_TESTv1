@@ -46,9 +46,15 @@ function partialBody(body: ReadableStream<Uint8Array>, start: number, length: nu
 }
 
 export default {
-  async fetch(request: Request, env: { ASSETS: AssetBinding; VISITOR_AUDIO_LENGTHS?: Record<string, number> }) {
+  async fetch(request: Request, env: { ASSETS: AssetBinding; VISITOR_AUDIO_LENGTHS?: Record<string, number>; STATISTICS_COLLECTOR?: AssetBinding }) {
     const url = new URL(request.url);
     const path = url.pathname;
+    if (path === '/api/statistics') {
+      if (url.hostname !== 'dday-audioguide-testv1.brandonbudia19.workers.dev' || !env.STATISTICS_COLLECTOR) {
+        return Response.json({ enabled: false, epoch: 0 }, { headers: { 'Cache-Control': 'no-store' } });
+      }
+      return env.STATISTICS_COLLECTOR.fetch(request);
+    }
     if ((request.method !== 'GET' && request.method !== 'HEAD') || !/^\/audio\/.+\.mp3$/i.test(path)) return env.ASSETS.fetch(request);
     const rangeHeader = request.headers.get('Range');
     const assetHeaders = new Headers(request.headers);
