@@ -15,7 +15,7 @@ import { MUSEUM_IMAGE_LIMIT, validateDraft } from './draft.mjs';
 import { inspectMedia } from './media.mjs';
 import { inspectEditorialMp3 } from './audio-duration';
 import { candidateLanguagePlugin } from './candidate-language-plugin';
-import type { EditorialDraft } from './releases';
+import type { EditorialDraft, EditorialMedia } from './releases';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const publicRoot = resolve(root, 'public');
@@ -27,25 +27,7 @@ const languages = Object.keys(inventory.audio) as SupportedLanguage[];
 type CandidateTrack = Omit<MediaResource, 'id' | 'language' | 'url'> & { editorialPath?: string; credit?: string };
 type CandidateCatalogue = Omit<typeof inventory, 'audio'> & { audio: Record<SupportedLanguage, Record<string, CandidateTrack>> };
 
-interface MediaProposal {
-  kind: string;
-  language: string | null;
-  name: string;
-  mime: string;
-  bytes: number;
-  sha256: string;
-  credit: string;
-}
-
-interface StationProposal {
-  id: string;
-  title: string;
-  subtitle: string;
-  description: string;
-  sector: string;
-  archived: boolean;
-  media: MediaProposal[];
-}
+type StationProposal = EditorialDraft['stations'][number];
 
 interface CandidateOptions {
   outputDirectory: string;
@@ -57,7 +39,7 @@ interface CandidateOptions {
   fixtureAudio?: readonly string[];
 }
 
-async function candidateCover(proposal: MediaProposal, mediaPath: CandidateOptions['mediaPath']) {
+async function candidateCover(proposal: EditorialMedia, mediaPath: CandidateOptions['mediaPath']) {
   if (proposal.bytes > MUSEUM_IMAGE_LIMIT) throw new Error('Une image destinée au mode hors connexion ne peut pas dépasser 5 Mio.');
   const file = await mediaPath(proposal.sha256);
   const size = await stat(file);
@@ -73,7 +55,8 @@ async function candidateCover(proposal: MediaProposal, mediaPath: CandidateOptio
   return { bytes, resource: { url, sha256: verified.sha256, bytes: verified.bytes }, credit: proposal.credit };
 }
 
-async function candidateAudio(id: string, language: SupportedLanguage, proposal: MediaProposal, mediaPath: CandidateOptions['mediaPath'], old?: CandidateTrack) {
+async function candidateAudio(id: string, language: SupportedLanguage, proposal: EditorialMedia, mediaPath: CandidateOptions['mediaPath'],
+  old: CandidateTrack | undefined, generated: boolean) {
   if (proposal.bytes > audioLimit || proposal.mime !== 'audio/mpeg') throw new Error('Le fichier de narration doit être un MP3 de 30 Mio au maximum.');
   const source = await mediaPath(proposal.sha256);
   const file = await lstat(source);
@@ -83,7 +66,7 @@ async function candidateAudio(id: string, language: SupportedLanguage, proposal:
   const url = `/audio/${language}/${verified.sha256}/stop-${id}.mp3`;
   const track: CandidateTrack = {
     ...verified, status: 'ready', editorialPath: url, credit: proposal.credit,
-    reason: old?.reason === 'synthetic-narration' ? old.reason : 'editorial-media-verified',
+    reason: generated || old?.reason === 'synthetic-narration' ? 'synthetic-narration' : 'editorial-media-verified',
   };
   return { id, language, source, url, track, previousSha256: old?.sha256 || undefined };
 }
@@ -249,7 +232,9 @@ export async function buildEditorialCandidate({ outputDirectory, draft, mediaPat
         covers.set(cover.resource.url, cover);
       } else {
         const language = media.language as SupportedLanguage;
-        const audio = await candidateAudio(proposal.id, language, media, mediaPath, catalogue.audio[language][proposal.id]);
+        const provenance = proposal.studio?.audio?.[language];
+        const generated = provenance?.origin === 'generated' && provenance.sha256 === media.sha256;
+        const audio = await candidateAudio(proposal.id, language, media, mediaPath, catalogue.audio[language][proposal.id], generated);
         proposedAudio.push(audio);
         catalogue.audio[language][proposal.id] = audio.track;
         if (language === 'fr') frenchAudio = audio.track;

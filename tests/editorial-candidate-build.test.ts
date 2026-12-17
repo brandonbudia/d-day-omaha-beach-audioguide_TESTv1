@@ -102,7 +102,9 @@ test('real Vite packages a decoded audio replacement and a new track, keeps prio
     const draft = createDraft(editorialCatalog);
     const proposal = { kind: 'audio', language: 'fr', name: 'import.mp3', mime: 'audio/mpeg', sha256: hash, bytes: input.length, credit: 'Fixture locale' };
     draft.stations.find(({ id }: { id: string }) => id === '10')!.media.push(proposal);
-    draft.stations.push({ id: '23', title: 'Station audio de test', subtitle: '', description: '', sector: 'Essai', archived: false, media: [proposal] });
+    draft.stations.push({ id: '23', title: 'Station audio de test', subtitle: '', description: '', sector: 'Essai', archived: false,
+      media: [proposal], studio: { audio: { fr: { sha256: hash, origin: 'generated', textSha256: 'a'.repeat(64),
+        voice: 'F1', engine: 'test', durationSeconds: .2 } } } });
 
     const candidate = await buildEditorialCandidate({ outputDirectory, previousOutputDirectory, draft, mediaPath: async () => inputPath, fixtureAudio: ['fr/10'] });
     const original = getMediaResource('10', 'fr');
@@ -114,6 +116,8 @@ test('real Vite packages a decoded audio replacement and a new track, keeps prio
       assert.deepEqual(await readFile(join(outputDirectory, track.url.slice(1))), input);
     }
     const replaced = candidate.audio.find(({ id }) => id === '10')!;
+    assert.equal(candidate.audio.find(({ id }) => id === '23')?.reason, 'synthetic-narration');
+    assert.equal(replaced.reason, 'editorial-media-verified');
     assert.equal(replaced.previousSha256, original.sha256);
     assert.equal(resolveTranscript('10', 'fr', original).mode, 'synchronized');
     assert.equal(resolveTranscript('10', 'fr', replaced).reason, 'audio-hash-mismatch');
