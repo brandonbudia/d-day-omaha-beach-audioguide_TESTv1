@@ -152,3 +152,20 @@ test('retention trims old data and extending the period cannot revive it', async
   assert.deepEqual({ ...api.sqlite.prepare('SELECT receipts, rollups FROM statistics_storage').get() }, { receipts: 0, rollups: 0 });
   assert.deepEqual(await (await api.upload({ epoch: 2, events: [old] })).json(), { accepted: [], discarded: [old.id] });
 });
+
+test('scheduled pruning keeps the oldest valid Paris day for every configured retention while collection is disabled', async (context) => {
+  const scheduledAt = Date.parse('2026-12-17T04:00:00Z');
+  const day = (offset: number) => new Date(scheduledAt - offset * msPerDay).toISOString().slice(0, 10);
+  for (const retention of [30, 90, 365]) {
+    const api = fixture(context);
+    assert.equal((await api.settings(false, retention, false, scheduledAt)).status, 200);
+    const add = api.sqlite.prepare(`INSERT INTO statistics_daily
+      (day, station, language, network, sessions, consultations, starts, completions, listen_ms, downloads, late, events)
+      VALUES (?, '05', 'fr', 'online', 0, 1, 0, 0, 0, 0, 0, 1)`);
+    for (const offset of [retention, retention - 1, 0]) add.run(day(offset));
+    await pruneStatistics(api.db, scheduledAt);
+    const remaining = api.sqlite.prepare('SELECT day FROM statistics_daily ORDER BY day').all();
+    assert.deepEqual(remaining.map(({ day }) => day), [day(retention - 1), day(0)]);
+    assert.equal(api.sqlite.prepare('SELECT enabled FROM statistics_settings WHERE slot=1').get()?.enabled, 0);
+  }
+});
