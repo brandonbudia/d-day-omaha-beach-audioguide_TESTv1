@@ -21,7 +21,7 @@ test('studio data round-trips independently of the visitor catalogue and valid e
   } };
   draft.studio = {
     glossary: [{ term: 'Omaha Beach', preserve: true, translations: { pl: 'Omaha Beach' }, pronunciations: { fr: 'O-ma-ha' } }],
-    voices: { en: { id: 'M1', speed: 0.9 } },
+    voices: { en: { id: 'M1', speed: 0.9, pauseMs: 350, gainDb: -1.5 } },
   };
   const checked = validateDraft(draft, catalog);
   assert.deepEqual(checked, draft);
@@ -53,7 +53,7 @@ test('replacing one track records its predecessor for private recovery and prese
   const polish = track('c', 'pl');
   station.media.push(first, polish);
   const provenance = { sha256: second.sha256, origin: 'generated', textSha256: 'd'.repeat(64), voice: 'F1',
-    engine: 'test-engine', durationSeconds: 12, speed: 1 };
+    engine: 'test-engine', durationSeconds: 12, speed: 1, pauseMs: 250, gainDb: 2 };
   replaceStudioAudio(station, 'en', second, provenance);
   assert.deepEqual(validateDraft(draft, catalog).stations[0].studio.audio.en, provenance);
   assert.deepEqual(draftMedia(draft).map(({ sha256 }) => sha256), [polish.sha256, second.sha256]);

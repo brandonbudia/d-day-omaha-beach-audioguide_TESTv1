@@ -186,9 +186,13 @@ def validate_request(raw, operation):
         else:
             limit = MAX_PREVIEW_CHARS if operation == "preview" else FIELD_LIMITS["narration"]
             speed = entry.get("speed")
-            if (set(entry) != {"language", "text", "voice", "speed"} or
+            pause = entry.get("pauseMs", 180)
+            gain = entry.get("gainDb", 0)
+            if (set(entry) - {"language", "text", "voice", "speed", "pauseMs", "gainDb"} or
                     not check_text(entry.get("text"), limit) or entry.get("voice") not in VOICES or
-                    type(speed) not in (int, float) or not 0.8 <= speed <= 1.3):
+                    type(speed) not in (int, float) or not 0.8 <= speed <= 1.3 or
+                    type(pause) not in (int, float) or not 80 <= pause <= 600 or
+                    type(gain) not in (int, float) or not -4 <= gain <= 4):
                 raise JobError("invalid-input")
     return entries, glossary
 
@@ -278,12 +282,12 @@ def voice_engine(models):
     return infer, tts.sample_rate
 
 
-def duration_and_gain(frames, samples, squared, peak, rate, limit):
+def duration_and_gain(frames, samples, squared, peak, rate, limit, adjustment=0):
     if frames < rate // 2 or frames > limit * rate or not samples or not squared or not peak:
         raise JobError("invalid-output")
     rms_db = 10 * math.log10(squared / samples)
     peak_db = 20 * math.log10(peak)
-    gain = min(max(-20 - rms_db, -4), 4, -2 - peak_db)
+    gain = min(min(max(-20 - rms_db, -4), 4) + adjustment, -2 - peak_db)
     return frames / rate, gain
 
 
@@ -301,10 +305,11 @@ def render_audio(entry, glossary, operation, output, infer, rate, ffmpeg):
         encoded = Path(temp) / "encoded.mp3"
         frames = samples = 0
         squared = peak = 0.0
-        pause = bytes(2 * round(rate * 0.18))
+        pause = bytes(2 * round(rate * entry.get("pauseMs", 180) / 1000))
+        passages = spoken.splitlines() if "pauseMs" in entry else [spoken]
         with wave.open(str(raw), "wb") as target:
             target.setparams((1, 2, rate, 0, "NONE", "not compressed"))
-            for part in text_chunks(spoken, 260):
+            for part in (chunk for passage in passages for chunk in text_chunks(passage, 260)):
                 chunk = infer(part, language, entry["voice"], entry["speed"])
                 if frames:
                     frames += len(pause) // 2
@@ -316,7 +321,7 @@ def render_audio(entry, glossary, operation, output, infer, rate, ffmpeg):
                 squared += float(np.sum(np.square(chunk, dtype="float64")))
                 peak = max(peak, float(np.max(np.abs(chunk))))
                 target.writeframes((np.clip(chunk, -1, 1) * 32767).astype("<i2").tobytes())
-        seconds, gain = duration_and_gain(frames, samples, squared, peak, rate, limit)
+        seconds, gain = duration_and_gain(frames, samples, squared, peak, rate, limit, entry.get("gainDb", 0))
         options = {"check": True, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "timeout": 90}
         stream_options = [ffmpeg, "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe"]
         preview = operation == "preview"

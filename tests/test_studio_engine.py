@@ -49,6 +49,19 @@ class StudioEngineTest(unittest.TestCase):
                 {"language": "fr", "voice": "M1", "text": "Le musée.", "speed": 1.35},
             ]}, "preview")
 
+    def test_audio_adjustments_have_bounded_values_and_preserve_headroom(self):
+        entry = {"language": "en", "voice": "M1", "text": "The museum.", "speed": 1,
+                 "pauseMs": 600, "gainDb": 4}
+        parsed, _ = engine.validate_request({"entries": [entry]}, "synthesize")
+        self.assertEqual(parsed[0], entry)
+        for edits in ({"pauseMs": 601}, {"gainDb": -4.1}, {"gainDb": True}):
+            with self.assertRaises(engine.JobError):
+                engine.validate_request({"entries": [entry | edits]}, "synthesize")
+        _, gain = engine.duration_and_gain(1000, 1000, 10, 0.9, 1000, 2, 4)
+        self.assertLess(gain, 0)
+        _, gain = engine.duration_and_gain(1000, 1000, 10, 0.25, 1000, 2, -3)
+        self.assertAlmostEqual(gain, -3)
+
     def test_existing_glossary_terms_preserve_full_sentence_translation(self):
         source = "En 1944, une carte repère Colleville-sur-Mer."
         glossary = [{"term": term, "preserve": True} for term in ("1944", "Colleville-sur-Mer")]

@@ -122,9 +122,16 @@ function studioNumber(value, minimum, maximum, label) {
   return value;
 }
 
+function studioAudioAdjustments(value) {
+  return {
+    ...(value.pauseMs === undefined ? {} : { pauseMs: studioNumber(value.pauseMs, 80, 600, 'pause entre passages') }),
+    ...(value.gainDb === undefined ? {} : { gainDb: studioNumber(value.gainDb, -4, 4, 'niveau audio') }),
+  };
+}
+
 function voiceProfile(value) {
   if (!isRecord(value)) studioError('profil vocal');
-  return { id: text(value.id, 120, 'Voix', true), speed: studioNumber(value.speed, 0.5, 2, 'vitesse de narration') };
+  return { id: text(value.id, 120, 'Voix', true), speed: studioNumber(value.speed, 0.5, 2, 'vitesse de narration'), ...studioAudioAdjustments(value) };
 }
 
 function validateStudioSettings(input) {
@@ -159,7 +166,7 @@ function validateStudioNarration(value, language) {
 
 function validateStudioAudio(value, expectedSha256) {
   if (!isRecord(value) || !['generated', 'edited', 'imported'].includes(value.origin) || value.sha256 !== expectedSha256) studioError('identité audio');
-  const checked = { sha256: studioSha256(value.sha256, 'identité audio'), origin: value.origin };
+  const checked = { sha256: studioSha256(value.sha256, 'identité audio'), origin: value.origin, ...studioAudioAdjustments(value) };
   if (value.textSha256 !== undefined) checked.textSha256 = studioSha256(value.textSha256, 'texte audio');
   if (value.fromAudioSha256 !== undefined) checked.fromAudioSha256 = studioSha256(value.fromAudioSha256, 'audio de départ');
   if (value.engine !== undefined) checked.engine = text(value.engine, 120, 'Moteur de narration', true);

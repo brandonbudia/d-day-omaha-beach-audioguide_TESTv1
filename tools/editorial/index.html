@@ -326,6 +326,8 @@
               <div id="studio-voice-settings" class="fields" hidden>
                 <label>Voix<select id="studio-voice"></select></label>
                 <label>Vitesse de narration<input id="studio-speed" type="number" min="0.5" max="2" step="0.05" value="1" inputmode="decimal"></label>
+                <label>Pause entre les passages (ms)<input id="studio-pause" type="number" min="80" max="600" step="1" value="180" inputmode="numeric" required></label>
+                <label>Volume de la piste (dB)<input id="studio-gain" type="number" min="-4" max="4" step="0.5" value="0" inputmode="decimal" required></label>
                 <button type="button" id="studio-preview-voice">Tester un extrait</button>
                 <button type="button" id="studio-default-voice">Enregistrer cette voix par défaut</button>
               </div>

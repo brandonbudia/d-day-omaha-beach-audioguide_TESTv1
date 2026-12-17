@@ -73,7 +73,7 @@ export async function finishStudioResult(id: string, plan: StudioPlan, identity:
     if (preview) previews[language] = upload.preview!;
     results.push({ language, audio: { media: upload.media, baseAudioSha256: entry.baseAudioSha256,
       provenance: { sha256: upload.media.sha256, origin: 'generated', textSha256: entry.textSha256,
-        engine: narrationEngine, voice: entry.voice, speed: entry.speed, durationSeconds: duration },
+        engine: narrationEngine, voice: entry.voice, speed: entry.speed, pauseMs: entry.pauseMs, gainDb: entry.gainDb, durationSeconds: duration },
       ...(preview ? { preview: true, privateUrl: `/api/studio-preview/${id}/${language}?station=${plan.station}` } : {}) } });
   }
   // The stored payload is separate from preview bytes sent to the authenticated player.

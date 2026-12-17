@@ -161,7 +161,8 @@ async function runStudio(plan: StudioPlan, workspace: string) {
   const output = join(workspace, 'result.json');
   const engineEntries = entries.map((entry) => 'fields' in entry
     ? { language: entry.language, fields: entry.fields }
-    : { language: entry.language, text: entry.text, voice: entry.voice, speed: entry.speed });
+    : { language: entry.language, text: entry.text, voice: entry.voice, speed: entry.speed,
+      pauseMs: entry.pauseMs, gainDb: entry.gainDb });
   await writeFile(input, JSON.stringify({ entries: engineEntries, glossary: plan.glossary }), { flag: 'wx', mode: 0o600 });
   const seconds = Math.min(300, Math.floor((deadline - Date.now() - deliveryReserve) / 1000));
   if (seconds < 30) throw new Error('Studio inference budget elapsed');

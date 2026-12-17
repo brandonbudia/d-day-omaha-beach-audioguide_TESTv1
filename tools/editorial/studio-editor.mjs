@@ -44,6 +44,8 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
   const glossaryLanguage = $('studio-glossary-language');
   const voice = $('studio-voice');
   const speed = $('studio-speed');
+  const pause = $('studio-pause');
+  const gain = $('studio-gain');
   const audioBatch = $('studio-audio-languages');
   let language = 'fr';
   let contextIdentity = '';
@@ -177,7 +179,11 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
     const chosen = reset ? profile?.id : voice.value;
     voice.replaceChildren(...availableVoices.map(({ id, label }) => new Option(label ?? id, id)));
     if (availableVoices.some(({ id }) => id === chosen)) voice.value = chosen;
-    if (reset) speed.value = String(profile?.speed ?? 1);
+    if (reset) {
+      speed.value = String(profile?.speed ?? 1);
+      pause.value = String(profile?.pauseMs ?? 180);
+      gain.value = String(profile?.gainDb ?? 0);
+    }
     syncSpeed();
   }
 
@@ -318,6 +324,11 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
     const resource = result.audio.privateUrl ? new URL(result.audio.privateUrl, location.origin) : null;
     const privateSource = resource?.origin === location.origin && resource.pathname.startsWith('/api/') ? resource.href : undefined;
     mediaSource(player, privateSource ?? context.mediaUrl({ ...result.audio.media, url: undefined }));
+    const { voice: name, speed: rate, pauseMs, gainDb } = result.audio.provenance;
+    const description = [`Voix ${name}`, `vitesse ${rate}×`];
+    if (pauseMs !== undefined) description.push(`pause ${pauseMs} ms`);
+    if (gainDb !== undefined) description.push(`volume ${gainDb} dB`);
+    article.append(node('p', description.join(' · ')));
     article.append(player);
     if (result.audio.preview) return;
     const accept = Object.assign(node('button', 'Associer cet audio au brouillon'), { type: 'button' });
@@ -386,6 +397,13 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
     }
   }
 
+  function voiceSettings() {
+    if ([speed, pause, gain].some((control) => !control.checkValidity() || !Number.isFinite(control.valueAsNumber))) {
+      throw new Error('Vérifiez la vitesse, la pause et le volume de la voix.');
+    }
+    return { id: voice.value, speed: speed.valueAsNumber, pauseMs: pause.valueAsNumber, gainDb: gain.valueAsNumber };
+  }
+
   async function generate(operation, languages, useDefaultVoices = false) {
     const context = read();
     requireClean();
@@ -400,7 +418,7 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
     }
     const request = ++generation;
     const options = operation === 'translate' ? { fields: selected } : {};
-    if (operation !== 'translate' && !useDefaultVoices) options.voice = { id: voice.value, speed: Number(speed.value) };
+    if (operation !== 'translate' && !useDefaultVoices) options.voice = voiceSettings();
     requesting = true;
     try {
       const next = await startJob({ station: context.station.id, operation, languages, ...options });
@@ -471,7 +489,7 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
   voice.addEventListener('change', syncSpeed);
   $('studio-default-voice').addEventListener('click', action(() => {
     requireClean();
-    const profile = { id: voice.value, speed: Number(speed.value) };
+    const profile = voiceSettings();
     mutate((next) => (((next.studio ??= {}).voices ??= {})[language] = profile), 'Profil vocal du musée enregistré.');
   }));
   $('studio-translate').addEventListener('click', action(() => generate('translate', [language])));

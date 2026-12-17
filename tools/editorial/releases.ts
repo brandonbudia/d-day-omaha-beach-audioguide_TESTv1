@@ -18,7 +18,7 @@ export type EditorialMedia = {
   sha256: string;
   credit: string;
 };
-export type StudioVoice = { id: string; speed: number };
+export type StudioVoice = { id: string; speed: number; pauseMs?: number; gainDb?: number };
 export type StudioAudio = {
   sha256: string;
   origin: 'generated' | 'edited' | 'imported';
@@ -27,6 +27,8 @@ export type StudioAudio = {
   engine?: string;
   voice?: string;
   speed?: number;
+  pauseMs?: number;
+  gainDb?: number;
   durationSeconds?: number;
 };
 export type StudioGlossary = {

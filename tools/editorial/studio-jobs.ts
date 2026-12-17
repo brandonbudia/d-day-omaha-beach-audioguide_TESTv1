@@ -16,7 +16,7 @@ export type StudioSelection = {
 };
 export type TranslationEntry = { language: SupportedLanguage; fields: Fields; sourceSha256: string; targetSha256: string };
 export type AudioEntry = { language: SupportedLanguage; text: string; voice: string; speed: number;
-  textSha256: string; baseAudioSha256?: string };
+  textSha256: string; baseAudioSha256?: string; pauseMs?: number; gainDb?: number };
 export type StudioPlan = {
   station: string;
   operation: Operation;
@@ -69,8 +69,11 @@ export function studioSelection(value: Record<string, unknown> | null): StudioSe
   if (voice === undefined) return { studio: 1, station, operation, languages: requested };
   const chosen = voice as StudioVoice | null;
   if (requested.length !== 1 || !chosen || !voiceIds.includes(chosen.id) || !Number.isFinite(chosen.speed) ||
-      chosen.speed < 0.8 || chosen.speed > 1.3) return null;
-  return { studio: 1, station, operation, languages: requested, voice: { id: chosen.id, speed: chosen.speed } };
+      chosen.speed < 0.8 || chosen.speed > 1.3 ||
+      (chosen.pauseMs !== undefined && (!Number.isFinite(chosen.pauseMs) || chosen.pauseMs < 80 || chosen.pauseMs > 600)) ||
+      (chosen.gainDb !== undefined && (!Number.isFinite(chosen.gainDb) || chosen.gainDb < -4 || chosen.gainDb > 4))) return null;
+  const { id, speed, pauseMs, gainDb } = chosen;
+  return { studio: 1, station, operation, languages: requested, voice: { id, speed, pauseMs, gainDb } };
 }
 
 export async function planStudioJob(request: StudioSelection, draft: EditorialDraft): Promise<StudioPlan | null> {
@@ -96,7 +99,8 @@ export async function planStudioJob(request: StudioSelection, draft: EditorialDr
     const active = station.media.find((item) => item.kind === 'audio' && item.language === language);
     const baseAudioSha256 = active?.sha256 ?? (original?.status !== 'unavailable' ? original?.sha256 : undefined);
     entries.push({ language, text: request.operation === 'preview' ? Array.from(text).slice(0, 100).join('') : text,
-      voice: profile?.id ?? 'F1', speed: profile?.speed ?? 1, textSha256: await studioTextSha256(text), baseAudioSha256 });
+      voice: profile?.id ?? 'F1', speed: profile?.speed ?? 1, pauseMs: profile?.pauseMs, gainDb: profile?.gainDb,
+      textSha256: await studioTextSha256(text), baseAudioSha256 });
   }
   return entries.length ? { station: station.id, operation: request.operation, entries, glossary: draft.studio?.glossary } : null;
 }
