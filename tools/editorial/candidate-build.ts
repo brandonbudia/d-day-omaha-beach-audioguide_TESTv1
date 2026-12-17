@@ -66,7 +66,8 @@ async function candidateAudio(id: string, language: SupportedLanguage, proposal:
   const url = `/audio/${language}/${verified.sha256}/stop-${id}.mp3`;
   const track: CandidateTrack = {
     ...verified, status: 'ready', editorialPath: url, credit: proposal.credit,
-    reason: generated || old?.reason === 'synthetic-narration' ? 'synthetic-narration' : 'editorial-media-verified',
+    reason: generated ? 'editorial-synthetic-narration'
+      : old?.reason === 'synthetic-narration' ? old.reason : 'editorial-media-verified',
   };
   return { id, language, source, url, track, previousSha256: old?.sha256 || undefined };
 }

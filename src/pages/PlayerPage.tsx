@@ -103,7 +103,9 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ onSelectStopDetail, curr
   const nextStop = STOPS[currentIndex + 1];
   const nextTitle = nextStop ? getStopLabel(nextStop, currentLang) : null;
   const resource = getMediaResource(currentStop.id, language);
-  const syntheticNarration = resource.reason === 'synthetic-narration';
+  const studioNarration = resource.reason === 'editorial-synthetic-narration';
+  const syntheticNarration = studioNarration || resource.reason === 'synthetic-narration';
+  const narrationLabel = syntheticNarration ? x(studioNarration ? 'studioNarration' : 'syntheticNarration', currentLang) : undefined;
   const { status: transcriptStatus, transcript } = useTranscript(currentStop.id, language, resource);
   const followsPhrases = transcript?.mode === 'phrase-synchronized';
   const showsFollowingHelp = followsPhrases || language === 'fr' || language === 'en';
@@ -121,8 +123,8 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ onSelectStopDetail, curr
           <h2 id={stationHeadingId} lang={title.language}>{title.text}</h2>
           {syntheticNarration
             ? <p className="player-speakers player-narration-provenance">
-                <span className="player-provenance-complete">{x('syntheticNarration', currentLang)}</span>
-                <span className="player-provenance-short">{compactSyntheticNarration[currentLang]}</span>
+                <span className="player-provenance-complete">{narrationLabel}</span>
+                <span className="player-provenance-short">{studioNarration ? narrationLabel : compactSyntheticNarration[currentLang]}</span>
               </p>
             : <p lang="fr" className="player-speakers">{currentStop.speakers}</p>}
         </div>
@@ -222,7 +224,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ onSelectStopDetail, curr
           <input type="checkbox" checked={preferences[key]} onChange={() => toggle(key)} />
         </label>)}
         <div className="player-setting-row"><span>{t('voice_boost', currentLang)}</span><button type="button" className="player-secondary-button" aria-pressed={isVoiceBoostActive} onClick={() => audioPlayer.toggleVoiceBoost()}>{t(isVoiceBoostActive ? 'reading_on' : 'reading_off', currentLang)}</button></div>
-        <details className="player-text-info"><summary>{t('archive_note_title', currentLang)}</summary><p>{t('archive_note_body', currentLang)}</p>{syntheticNarration && <p>{x('syntheticNarration', currentLang)}</p>}{transcript && <TranscriptNotice transcript={transcript} language={currentLang} />}</details>
+        <details className="player-text-info"><summary>{t('archive_note_title', currentLang)}</summary><p>{t('archive_note_body', currentLang)}</p>{narrationLabel && <p>{narrationLabel}</p>}{transcript && <TranscriptNotice transcript={transcript} language={currentLang} />}</details>
         {nextStop && nextTitle && <button type="button" className="player-next-detail" onClick={() => onSelectStopDetail(nextStop.id)}>{t('next_stop_distance', currentLang)}<strong lang={nextTitle.language}>{nextTitle.text}</strong><ChevronRight size={20} aria-hidden="true" /></button>}
       </dialog>
     </div>

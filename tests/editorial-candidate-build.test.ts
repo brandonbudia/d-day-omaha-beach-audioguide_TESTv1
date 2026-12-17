@@ -116,7 +116,7 @@ test('real Vite packages a decoded audio replacement and a new track, keeps prio
       assert.deepEqual(await readFile(join(outputDirectory, track.url.slice(1))), input);
     }
     const replaced = candidate.audio.find(({ id }) => id === '10')!;
-    assert.equal(candidate.audio.find(({ id }) => id === '23')?.reason, 'synthetic-narration');
+    assert.equal(candidate.audio.find(({ id }) => id === '23')?.reason, 'editorial-synthetic-narration');
     assert.equal(replaced.reason, 'editorial-media-verified');
     assert.equal(replaced.previousSha256, original.sha256);
     assert.equal(resolveTranscript('10', 'fr', original).mode, 'synchronized');

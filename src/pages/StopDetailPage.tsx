@@ -53,7 +53,8 @@ export const StopDetailPage: React.FC<StopDetailPageProps> = ({ stopId, onNaviga
   const discovered = isDiscovered(visitor.pieces[stop.id]);
   const resource = getMediaResource(stop.id, currentLang);
   const synthetic = resource.reason === 'synthetic-narration';
-  const mediaNotice = synthetic ? x('syntheticNarration', currentLang)
+  const mediaNotice = resource.reason === 'editorial-synthetic-narration' ? x('studioNarration', currentLang)
+    : synthetic ? x('syntheticNarration', currentLang)
     : resource.status !== 'ready' ? detailLabel(currentLang, resource.status === 'unavailable' ? 'unavailable' : 'unverified') : null;
   const tabs = [
     { id: 'recit', label: t('tab_narrative', currentLang), Icon: BookOpen },
