@@ -50,7 +50,7 @@ async function broker(step: string, value?: object, fileName?: string) {
     body, redirect: 'error', signal: AbortSignal.timeout(90_000) });
   if (!response.ok) {
     const failure = await response.json().catch(() => null) as { code?: unknown } | null;
-    const code = typeof failure?.code === 'string' && /^(?:asset-upload-incomplete|public-baseline|private-preview|build-service|cloudflare-http-[1-5]\d\d)$/.test(failure.code)
+    const code = typeof failure?.code === 'string' && /^(?:asset-upload-incomplete|public-baseline|private-preview|build-service|cloudflare-http-[1-5]\d\d(?:-\d{1,8})?)$/.test(failure.code)
       ? `, ${failure.code}` : '';
     throw new BuildServiceResponseError(response.status, `HTTP ${response.status}${code}`);
   }

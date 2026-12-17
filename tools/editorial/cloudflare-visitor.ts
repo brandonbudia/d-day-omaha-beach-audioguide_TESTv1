@@ -1,4 +1,5 @@
 import { audioRange } from './audio-range';
+import { visitorAudioLength, type VisitorAudioLengths } from './visitor-audio-lengths';
 
 type AssetBinding = { fetch(request: Request): Promise<Response> };
 type FixedLength = new (size: number) => TransformStream<Uint8Array, Uint8Array>;
@@ -46,7 +47,7 @@ function partialBody(body: ReadableStream<Uint8Array>, start: number, length: nu
 }
 
 export default {
-  async fetch(request: Request, env: { ASSETS: AssetBinding; VISITOR_AUDIO_LENGTHS?: Record<string, number>; STATISTICS_COLLECTOR?: AssetBinding }) {
+  async fetch(request: Request, env: VisitorAudioLengths & { ASSETS: AssetBinding; STATISTICS_COLLECTOR?: AssetBinding }) {
     const url = new URL(request.url);
     const path = url.pathname;
     if (path === '/api/statistics') {
@@ -68,7 +69,7 @@ export default {
       return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
     }
     if (full.status !== 200 || contentType !== 'audio/mpeg') return full;
-    const size = Number(full.headers.get('Content-Length')) || env.VISITOR_AUDIO_LENGTHS?.[path] || 0;
+    const size = Number(full.headers.get('Content-Length')) || visitorAudioLength(env, path) || 0;
     if (!Number.isSafeInteger(size) || size <= 0 || !['', 'identity'].includes(full.headers.get('Content-Encoding') ?? '')) return full;
     const headers = new Headers(full.headers);
     if (/^[a-f0-9]{8}-dday-audioguide-testv1\.brandonbudia19\.workers\.dev$/.test(url.hostname)) headers.set('Cache-Control', 'private, no-store');

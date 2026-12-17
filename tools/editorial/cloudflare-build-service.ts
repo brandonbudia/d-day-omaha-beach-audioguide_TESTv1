@@ -2,6 +2,7 @@ import { createCloudflareBuildJobs, buildAudience, buildId } from './cloudflare-
 import { createGitHubBuildIdentity } from './github-build-identity';
 import { createCloudflareMedia } from './cloudflare-media';
 import { isVisitorAsset, statisticsCollectorBinding, visitorAssetsWithStatistics } from './visitor-assets';
+import { visitorAudioLengthBindings } from './visitor-audio-lengths';
 import { editorialCatalog } from './catalogue';
 import { draftMedia } from './draft.mjs';
 import type { DraftDatabase } from './d1-draft';
@@ -26,7 +27,7 @@ type Environment = { EDITORIAL_DRAFTS?: DraftDatabase; MEDIA_STORAGE_URL?: strin
 
 const reply = (value: object, status = 200) => Response.json(value, { status, headers: { 'Cache-Control': 'private, no-store' } });
 class CloudflareBuildRequestError extends Error {
-  constructor(readonly status: number) { super('Cloudflare did not confirm the build operation'); }
+  constructor(readonly status: number, readonly providerCode?: number) { super('Cloudflare did not confirm the build operation'); }
 }
 
 async function boundedJSON<T>(request: Request, maximum: number) {
@@ -51,9 +52,11 @@ async function cloudflare<T>(path: string, token: string, options: RequestInit) 
   const headers = new Headers(options.headers);
   headers.set('Authorization', 'Bearer ' + token);
   const response = await fetch(provider + path, { ...options, headers, redirect: 'manual', signal: AbortSignal.timeout(45_000) });
-  if (!response.ok) throw new CloudflareBuildRequestError(response.status);
-  const value = await response.json() as { success?: boolean; result: T };
-  if (!value.success) throw new CloudflareBuildRequestError(response.status);
+  const value = await response.json().catch(() => null) as { success?: boolean; result: T; errors?: { code: number }[] } | null;
+  if (!response.ok || !value?.success) {
+    const providerCode = value?.errors?.[0]?.code;
+    throw new CloudflareBuildRequestError(response.status, Number.isInteger(providerCode) ? providerCode : undefined);
+  }
   return value.result;
 }
 
@@ -181,7 +184,7 @@ export async function serveCloudflareBuild(request: Request, env: Environment, v
     const statistics = !!env.STATISTICS_DB;
     form.set('metadata', JSON.stringify({ main_module: 'visitor.mjs', compatibility_date: '2026-12-07',
       annotations: { 'workers/message': `TESTv1 · GitHub Actions ${runId}` }, bindings: [{ name: 'ASSETS', type: 'assets' },
-        { name: 'VISITOR_AUDIO_LENGTHS', type: 'json', json: JSON.parse(upload.audio_lengths) },
+        ...visitorAudioLengthBindings(JSON.parse(upload.audio_lengths)),
         ...(statistics ? [statisticsCollectorBinding] : [])],
       assets: { jwt: upload.completion_token, config: visitorAssetsWithStatistics(statistics) } }));
     form.set('visitor.mjs', new Blob([visitorModule], { type: 'application/javascript+module' }), 'visitor.mjs');
@@ -190,7 +193,8 @@ export async function serveCloudflareBuild(request: Request, env: Environment, v
     await db.prepare('DELETE FROM editorial_build_upload WHERE build_id = ? AND run_attempt = ? RETURNING build_id').bind(id, attempt).first();
     return job ? reply({ version: job.public_version }) : reply({ error: 'Build attempt was superseded' }, 409);
   } catch (error) {
-    const code = error instanceof CloudflareBuildRequestError ? `cloudflare-http-${error.status}` : 'build-service';
+    const code = error instanceof CloudflareBuildRequestError
+      ? `cloudflare-http-${error.status}${error.providerCode ? `-${error.providerCode}` : ''}` : 'build-service';
     return reply({ error: 'Build operation could not be completed', code }, 503);
   }
 }

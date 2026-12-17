@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import visitor from '../tools/editorial/cloudflare-visitor';
+import { visitorAudioLengthBindings, type VisitorAudioLengths } from '../tools/editorial/visitor-audio-lengths';
 
 const origin = 'https://dday-audioguide-testv1.brandonbudia19.workers.dev';
 const path = '/audio/fr/stop-10.mp3?v=fixture';
@@ -72,6 +73,26 @@ test('the uploaded manifest supplies the size if the Assets binding omits Conten
   const response = await visitor.fetch(new Request(origin + path, { headers: { Range: 'bytes=3-5' } }),
     { ASSETS: { fetch: async () => new Response(bytes, { headers: { 'Content-Type': 'audio/mpeg' } }) },
       VISITOR_AUDIO_LENGTHS: { [path.split('?')[0]]: 8 } });
+  assert.equal(response.status, 206);
+  assert.equal(response.headers.get('Content-Range'), 'bytes 3-5/8');
+  assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes.slice(3, 6));
+});
+
+test('a candidate splits audio metadata within the Workers Free limit and serves a range from the next binding', async () => {
+  const languages = ['fr', 'en', 'de', 'it', 'es', 'nl', 'pl'];
+  const historical = Object.fromEntries(languages.flatMap(language => Array.from({ length: 22 }, (_, index) =>
+    [`/audio/${language}/stop-${String(index + 1).padStart(2, '0')}.mp3`, 2_500_000])));
+  const additions = Object.fromEntries(languages.map(language => [`/audio/${language}/${'a'.repeat(64)}/stop-23.mp3`, 8]));
+  const lengths = { ...historical, ...additions };
+  const bindings = visitorAudioLengthBindings(lengths);
+  assert.equal(bindings.length, 2);
+  assert.equal(bindings[0].name, 'VISITOR_AUDIO_LENGTHS');
+  assert(bindings.every(({ json }) => Buffer.byteLength(JSON.stringify(json)) <= 5_000));
+  assert.deepEqual(Object.assign({}, ...bindings.map(({ json }) => json)), lengths);
+  const media = Object.keys(bindings[1].json).at(-1);
+  const env = Object.fromEntries(bindings.map(({ name, json }) => [name, json])) as VisitorAudioLengths;
+  const response = await visitor.fetch(new Request(origin + media, { headers: { Range: 'bytes=3-5' } }),
+    { ...env, ASSETS: { fetch: async () => new Response(bytes, { headers: { 'Content-Type': 'audio/mpeg' } }) } });
   assert.equal(response.status, 206);
   assert.equal(response.headers.get('Content-Range'), 'bytes 3-5/8');
   assert.deepEqual(new Uint8Array(await response.arrayBuffer()), bytes.slice(3, 6));

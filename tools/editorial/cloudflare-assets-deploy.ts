@@ -10,6 +10,7 @@ import { privateStorageOrigin } from './cloudflare-media';
 import { cloudflarePublicationPlan } from './cloudflare-publication';
 import { codeCommit } from './cloudflare-build-jobs';
 import { isVisitorAsset, visitorContentTypes, visitorAssetConfiguration } from './visitor-assets';
+import { visitorAudioLengthBindings } from './visitor-audio-lengths';
 
 const [configPath, wrangler, candidatePath, expectedActive] = process.argv.slice(2);
 const account = process.env.CLOUDFLARE_ACCOUNT_ID;
@@ -200,7 +201,7 @@ const metadata = {
       ],
       keep_assets: false, keep_bindings: ['secret_text'], observability: { enabled: false } }
     : { assets: { jwt: visitorAssets!.jwt, config: visitorAssetConfiguration }, main_module: 'visitor.mjs',
-      bindings: [{ name: 'ASSETS', type: 'assets' }, { name: 'VISITOR_AUDIO_LENGTHS', type: 'json', json: visitorAssets!.lengths }] }),
+      bindings: [{ name: 'ASSETS', type: 'assets' }, ...visitorAudioLengthBindings(visitorAssets!.lengths)] }),
 };
 const upload = new FormData();
 upload.set('metadata', JSON.stringify(metadata));
