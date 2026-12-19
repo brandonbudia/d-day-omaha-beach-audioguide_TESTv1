@@ -58,8 +58,33 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
   let stopAudioAt;
   let generation = 0;
   let pollTimer;
+  let monitored;
   let job;
-  let requesting = false;
+  let jobStation;
+  let requestedJobId;
+  const requests = new Map();
+  const cancellations = new Set();
+  const startControls = ['studio-translate', 'studio-translate-all', 'studio-synthesize', 'studio-synthesize-batch',
+    'studio-preview-voice'].map($);
+
+  function syncJobControls() {
+    const station = read()?.station.id;
+    const request = requests.get(station);
+    const checking = monitored?.station === station && monitored?.generation === generation;
+    for (const control of startControls) {
+      control.disabled = Boolean(request || checking || pending(job) || cancellations.has(job?.id));
+      const sending = request?.button === control;
+      control.classList.toggle('is-busy', sending);
+      control.setAttribute('aria-busy', String(sending));
+    }
+    if (request) $('studio-job-status').textContent = 'Envoi de la demande…';
+  }
+
+  function pauseMonitoring() {
+    clearTimeout(pollTimer);
+    generation++;
+    monitored = undefined;
+  }
 
   picker.replaceChildren(...LANGUAGES.map((id) => new Option(languageNames.of(id), id)));
   glossaryLanguage.replaceChildren(...LANGUAGES.map((id) => new Option(languageNames.of(id), id)));
@@ -96,8 +121,12 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
   };
   const action = (work) => async (event) => {
     event.preventDefault();
+    const startingStation = read()?.station.id;
+    const startingLanguage = language;
     try { await work(event); }
-    catch (error) { report(error.message, true); }
+    catch (error) {
+      if (read()?.station.id === startingStation && language === startingLanguage) report(error.message, true);
+    }
   };
 
   function loadNarration(entry) {
@@ -218,10 +247,16 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
     $('studio-language-status').textContent = badges.join(' · ');
   }
 
-  function refresh(reset = false) {
+  function refresh(reset = false, watchJobs = true) {
     const context = read();
     panel.hidden = !context;
-    if (!context) { clearTimeout(pollTimer); contextIdentity = ''; return; }
+    if (!context) {
+      pauseMonitoring();
+      contextIdentity = '';
+      jobStation = requestedJobId = job = undefined;
+      syncJobControls();
+      return;
+    }
     const identity = `${context.station.id}:${language}:${context.station.archived}`;
     const changed = reset || identity !== contextIdentity;
     if (changed) {
@@ -229,10 +264,13 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
       stopAudioAt = undefined;
       audio.pause();
       comparison.pause();
-      job = undefined;
-      generation++;
-      gallery.replaceChildren();
-      $('studio-job-status').textContent = '';
+      pauseMonitoring();
+      if (reset || jobStation !== context.station.id) {
+        jobStation = context.station.id;
+        job = requestedJobId = undefined;
+        gallery.replaceChildren();
+        $('studio-job-status').textContent = '';
+      }
       report();
     }
     if (changed || !narrationDirty()) loadNarration(context.station.studio?.narrations?.[language]);
@@ -250,18 +288,20 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
       mediaSource(comparison, undefined);
     }
     refreshVoices(context, changed);
+    syncJobControls();
     void summarize(context, identity).catch(() => undefined);
-    if (changed && panel.open) void monitor();
+    if (changed && panel.open && watchJobs) void monitor();
   }
 
-  async function selectLanguage(next) {
+  async function selectLanguage(next, watchJobs = true) {
+    if (!LANGUAGES.includes(next)) return false;
     if (next === language) return true;
     if (narrationDirty() && !window.confirm('Quitter la narration sans enregistrer ?')) {
       picker.value = language;
       return false;
     }
     language = picker.value = next;
-    refresh();
+    refresh(false, watchJobs);
     return true;
   }
 
@@ -357,13 +397,31 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
     const successful = results.filter(({ translation, audio }) => translation || audio).length;
     const label = next?.status === 'ready' && results.length
       ? `${successful}/${results.length} résultat(s) à examiner` : jobLabels[next?.status] ?? 'Traitement enregistré';
-    status.textContent = next ? label + (next.runId ? ` · exécution ${next.runId}` : '') : '';
+    status.textContent = next ? label + (next.runId ? ` · exécution ${next.runId}` : '') :
+      requestedJobId ? 'Ce traitement est indisponible pour cette station.' : '';
     gallery.replaceChildren();
     if (pending(next) && cancelJob) {
       const button = Object.assign(node('button', 'Annuler le traitement'), { type: 'button' });
+      button.disabled = cancellations.has(next.id);
       button.addEventListener('click', action(async () => {
-        await cancelJob({ station: context.station.id, id: next.id });
-        await monitor();
+        if (cancellations.has(next.id)) return;
+        cancellations.add(next.id);
+        button.disabled = true;
+        button.classList.add('is-busy');
+        button.setAttribute('aria-busy', 'true');
+        pauseMonitoring();
+        status.textContent = 'Annulation demandée…';
+        try { await cancelJob({ station: context.station.id, id: next.id }); }
+        finally {
+          cancellations.delete(next.id);
+          if (read()?.station.id === context.station.id) {
+            button.disabled = false;
+            button.classList.remove('is-busy');
+            button.setAttribute('aria-busy', 'false');
+            syncJobControls();
+            await monitor();
+          }
+        }
       }));
       gallery.append(button);
     }
@@ -378,22 +436,33 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
       } else if (result.audio?.media) renderAudioResult(context, result, article);
       gallery.append(article);
     }
+    syncJobControls();
   }
 
   async function monitor() {
     clearTimeout(pollTimer);
     const context = read();
-    if (!readJob || !context || !panel.open || $('studio-generation').hidden) return;
-    const request = ++generation;
+    if (!readJob || !context || !panel.open || $('studio-generation').hidden ||
+      requests.has(context.station.id) || cancellations.has(job?.id)) return;
+    if (monitored?.generation === generation) return;
+    const request = { generation, station: context.station.id };
+    monitored = request;
+    syncJobControls();
+    const current = () => generation === request.generation && read()?.station.id === request.station && panel.open;
     try {
-      const next = await readJob({ station: context.station.id, ...(job?.id ? { id: job.id } : {}) });
-      if (request !== generation || read()?.station.id !== context.station.id) return;
+      const next = await readJob({ station: request.station, ...(requestedJobId ? { id: requestedJobId } : {}) });
+      if (!current()) return;
       renderJob(read(), next);
-      if (pending(next)) pollTimer = setTimeout(monitor, 3500);
+      if (pending(next)) pollTimer = setTimeout(monitor, 6000);
     } catch (error) {
-      if (request !== generation) return;
+      if (!current()) return;
       $('studio-job-status').textContent = error.message;
-      if (pending(job)) pollTimer = setTimeout(monitor, 6000);
+      if (pending(job)) pollTimer = setTimeout(monitor, 10000);
+    } finally {
+      if (monitored === request) {
+        monitored = undefined;
+        syncJobControls();
+      }
     }
   }
 
@@ -404,10 +473,11 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
     return { id: voice.value, speed: speed.valueAsNumber, pauseMs: pause.valueAsNumber, gainDb: gain.valueAsNumber };
   }
 
-  async function generate(operation, languages, useDefaultVoices = false) {
+  async function generate(operation, languages, button, useDefaultVoices = false) {
     const context = read();
     requireClean();
-    if (requesting || pending(job)) throw new Error('Attendez la fin du traitement en cours pour cette station.');
+    const station = context.station.id;
+    if (requests.has(station) || monitored?.station === station || pending(job) || cancellations.has(job?.id)) return;
     const selected = fields();
     if (operation === 'translate' && (!selected.length || selected.some((field) => !studioSourceText(context.station, field).trim()))) {
       throw new Error('Cochez les champs à traduire et renseignez leur contenu français.');
@@ -416,23 +486,34 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
       languages.some((id) => !context.station.studio?.narrations?.[id]?.text?.trim()))) {
       throw new Error('Sélectionnez les langues dont la narration a été enregistrée.');
     }
-    const request = ++generation;
     const options = operation === 'translate' ? { fields: selected } : {};
     if (operation !== 'translate' && !useDefaultVoices) options.voice = voiceSettings();
-    requesting = true;
+    pauseMonitoring();
+    requestedJobId = undefined;
+    const request = generation;
+    requests.set(station, { button });
+    syncJobControls();
+    report();
     try {
-      const next = await startJob({ station: context.station.id, operation, languages, ...options });
-      if (generation !== request) return;
-      renderJob(read(), next);
-      await monitor();
-    } finally { requesting = false; }
+      const next = await startJob({ station, operation, languages, ...options });
+      if (generation === request && read()?.station.id === station && panel.open) {
+        requests.delete(station);
+        renderJob(read(), next);
+      }
+    } finally {
+      requests.delete(station);
+      if (read()?.station.id === station) {
+        syncJobControls();
+        if (panel.open) void monitor();
+      }
+    }
   }
 
   picker.addEventListener('change', () => void selectLanguage(picker.value));
   panel.addEventListener('toggle', () => {
+    if (!panel.open) pauseMonitoring();
     refresh();
     if (panel.open) void monitor();
-    else clearTimeout(pollTimer);
   });
   narration.addEventListener('input', () => {
     if (narration.value !== savedNarration.text && review.value === 'validated') review.value = 'review';
@@ -492,12 +573,12 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
     const profile = voiceSettings();
     mutate((next) => (((next.studio ??= {}).voices ??= {})[language] = profile), 'Profil vocal du musée enregistré.');
   }));
-  $('studio-translate').addEventListener('click', action(() => generate('translate', [language])));
-  $('studio-translate-all').addEventListener('click', action(() => generate('translate', LANGUAGES.filter((id) => id !== 'fr'))));
-  $('studio-synthesize').addEventListener('click', action(() => generate('synthesize', [language])));
-  $('studio-synthesize-batch').addEventListener('click', action(() => generate('synthesize',
-    [...audioBatch.querySelectorAll('input:checked')].map((input) => input.value), true)));
-  $('studio-preview-voice').addEventListener('click', action(() => generate('preview', [language])));
+  $('studio-translate').addEventListener('click', action((event) => generate('translate', [language], event.currentTarget)));
+  $('studio-translate-all').addEventListener('click', action((event) => generate('translate', LANGUAGES.filter((id) => id !== 'fr'), event.currentTarget)));
+  $('studio-synthesize').addEventListener('click', action((event) => generate('synthesize', [language], event.currentTarget)));
+  $('studio-synthesize-batch').addEventListener('click', action((event) => generate('synthesize',
+    [...audioBatch.querySelectorAll('input:checked')].map((input) => input.value), event.currentTarget, true)));
+  $('studio-preview-voice').addEventListener('click', action((event) => generate('preview', [language], event.currentTarget)));
   for (const element of [glossarySelect, glossaryLanguage]) {
     element.addEventListener('change', () => {
       if (glossaryDirty() && !window.confirm('Quitter les modifications du glossaire sans les enregistrer ?')) {
@@ -532,6 +613,17 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
     if (!await selectLanguage(target)) return false;
     panel.open = true;
     picker.focus();
+    return true;
+  }, openJob: async (id, target = language) => {
+    if (!await selectLanguage(target, false)) return false;
+    pauseMonitoring();
+    requestedJobId = id;
+    job = undefined;
+    gallery.replaceChildren();
+    $('studio-job-status').textContent = 'Recherche du traitement…';
+    panel.open = true;
+    syncJobControls();
+    await monitor();
     return true;
   } };
 }

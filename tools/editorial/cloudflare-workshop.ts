@@ -14,7 +14,7 @@ import { readStudioPreview, studioJobView } from './studio-broker';
 
 const workshopOrigin = 'https://dday-editorial-testv1.brandonbudia19.workers.dev';
 const visitorOrigin = 'https://dday-audioguide-testv1.brandonbudia19.workers.dev';
-const files = new Set(['/index.html', '/editor.css', '/editor.mjs', '/draft.mjs', '/media.mjs', '/language-editor.mjs', '/backup.mjs', '/backup-editor.mjs', '/museum-editor.mjs', '/statistics-dashboard.mjs', '/studio-editor.mjs']);
+const files = new Set(['/index.html', '/editor.css', '/editor.mjs', '/draft.mjs', '/media.mjs', '/language-editor.mjs', '/backup.mjs', '/backup-editor.mjs', '/museum-editor.mjs', '/statistics-dashboard.mjs', '/studio-editor.mjs', '/admin-shell.mjs', '/admin-guide.mjs', '/admin-jobs.mjs', '/admin.css']);
 const media = new Set(editorialCatalog.stations.flatMap((station) => [
   station.imageUrl, ...station.photos.map((photo) => photo.url),
   ...station.audio.filter((audio) => audio.status !== 'unavailable').flatMap(({ url }) => [url, url.split('?')[0]]),
@@ -81,17 +81,37 @@ async function serve(request: Request, env: Env, context: Context) {
   const alignmentRoute = url.pathname === '/api/alignment';
   const studioPreview = /^\/api\/studio-preview\/([a-f0-9-]{36})\/([a-z]{2})$/.exec(url.pathname);
   const studioRoute = url.pathname === '/api/studio-job' || !!studioPreview;
+  const jobsRoute = url.pathname === '/api/jobs';
   const publicationRoute = ['/api/studio', '/api/activate', '/api/prepare', '/api/preview'].includes(url.pathname);
-  const buildJobs = (publicationRoute || alignmentRoute || studioRoute) && database && env.TESTV1_PUBLICATION_TOKEN && env.TESTV1_PREVIEW_PROTECTED === 'true' &&
+  const buildJobs = (publicationRoute || alignmentRoute || studioRoute || jobsRoute) && database && env.TESTV1_PUBLICATION_TOKEN && env.TESTV1_PREVIEW_PROTECTED === 'true' &&
       env.TESTV1_GITHUB_ACTIONS_TOKEN && codeCommit.test(env.TESTV1_WORKFLOW_COMMIT ?? '') ? createCloudflareBuildJobs(database) : undefined;
   async function dispatchBuild(id: string) {
-    if (!buildJobs) return false;
+    if (!buildJobs) return null;
     const waiting = await buildJobs.dispatching(id);
-    if (!waiting) return Boolean((await buildJobs.load(id))?.run_id);
+    // Existing requests (including uncertain dispatches and finished requests)
+    // are observable without sending another workflow request.
+    if (!waiting) return buildJobs.load(id);
+    if (waiting.code_sha !== env.TESTV1_WORKFLOW_COMMIT) return waiting;
     const dispatch = createGitHubBuildDispatch(env.TESTV1_GITHUB_ACTIONS_TOKEN!);
-    if (!await dispatch.verifyRepository().catch(() => false)) return false;
+    if (!await dispatch.verifyRepository().catch(() => false)) return waiting;
     const run = await dispatch.start(waiting).catch(() => null);
-    return Boolean(run && await buildJobs.dispatched(id, run));
+    if (run) await buildJobs.dispatched(id, run);
+    // The D1 record remains pending even when GitHub's response is lost.
+    // Its existing lease will mark it failed if no execution can be confirmed.
+    return await buildJobs.load(id);
+  }
+  async function acceptedBuild(id: string, studio = false) {
+    const job = await dispatchBuild(id);
+    if (!job) return Response.json({ error: 'Le traitement ne peut pas être retrouvé.' }, { status: 503 });
+    const details = { id: job.id, status: job.status, runId: job.run_id };
+    return Response.json({ ...(studio ? { job: details } : details), dispatchConfirmed: Boolean(job.run_id) }, { status: 202 });
+  }
+  if (jobsRoute) {
+    if (request.method !== 'GET') return reply(405, 'Méthode refusée.', { Allow: 'GET' });
+    const id = url.searchParams.get('id') ?? undefined;
+    if (id !== undefined && !buildId.test(id)) return Response.json({ error: 'Identification du traitement invalide.' }, { status: 400 });
+    if (!buildJobs) return Response.json({ error: 'Suivi distant indisponible.' }, { status: 503 });
+    return Response.json(await buildJobs.summaries(id, Boolean(mediaStore && env.TESTV1_STUDIO_ENABLED === 'true')));
   }
   if (studioRoute) {
     const fail = (status: number, error: string) => Response.json({ error }, { status });
@@ -117,14 +137,21 @@ async function serve(request: Request, env: Env, context: Context) {
     const body = await readPublicationCommand(request).catch(() => null);
     const selection = studioSelection(body);
     if (!selection) return fail(422, 'Sélection ou réglages du studio invalides.');
+    const requestId = body?.requestId;
+    if (requestId !== undefined && (typeof requestId !== 'string' || !buildId.test(requestId))) return fail(400, 'Identifiant de demande invalide.');
+    if (typeof body?.revision !== 'string' || !/^[a-f0-9]{64}$/.test(body.revision)) return fail(400, 'Révision du brouillon requise.');
+    if (requestId) {
+      await buildJobs.failExpired();
+      const previous = await buildJobs.findRequest(requestId, body.revision, selection);
+      if (previous) return previous.matches ? acceptedBuild(previous.job.id, true) : fail(409, 'Cette demande correspond à un autre traitement.');
+    }
     const { revision, draft } = await readSharedDraft(database) as { revision: string | null; draft: EditorialDraft | null };
     if (!draft || !revision || body?.revision !== revision) return fail(409, 'Enregistrez le brouillon actuel avant de lancer ce traitement.');
     if (!await planStudioJob(selection, draft)) return fail(422, 'Renseignez le texte des langues et champs sélectionnés.');
     await buildJobs.expireStudioPreviews();
-    const job = await buildJobs.enqueueStudio(revision, env.TESTV1_WORKFLOW_COMMIT!, selection);
+    const job = await buildJobs.enqueueStudio(revision, env.TESTV1_WORKFLOW_COMMIT!, selection, requestId);
     if (!job) return fail(409, 'Un traitement est déjà en cours ou le brouillon a changé.');
-    if (!await dispatchBuild(job.id)) return fail(503, 'Le lancement GitHub Actions n’a pas pu être confirmé.');
-    return Response.json({ job: { id: job.id, status: 'dispatching' } }, { status: 202 });
+    return acceptedBuild(job.id, true);
   }
   if (alignmentRoute) {
     const reject = (status: number, error: string) => Response.json({ error }, { status });
@@ -133,33 +160,46 @@ async function serve(request: Request, env: Env, context: Context) {
     const value = request.method === 'POST' ? await readPublicationCommand(request).catch(() => null) : Object.fromEntries(url.searchParams);
     const selection = acousticSelection(value);
     if (!selection) return reject(400, 'Station, langue ou empreinte audio invalide.');
+    const reference = request.method === 'POST' ? acousticReference(value?.reference) : null;
+    if (request.method === 'POST' && !reference) return reject(422, 'Saisissez un passage par ligne, dans la limite de 3 600 octets et 900 mots.');
+    const requestId = request.method === 'POST' ? value?.requestId : undefined;
+    if (requestId !== undefined && (typeof requestId !== 'string' || !buildId.test(requestId))) return reject(400, 'Identifiant de demande invalide.');
+    const expectedRevision = request.method === 'POST' ? value?.revision : undefined;
+    if (expectedRevision !== undefined && (typeof expectedRevision !== 'string' || !/^[a-f0-9]{64}$/.test(expectedRevision))) return reject(400, 'Révision du brouillon invalide.');
+    if (requestId && reference) {
+      await buildJobs.failExpired();
+      const previous = await buildJobs.findRequest(requestId, expectedRevision, { ...selection, ...reference });
+      if (previous) return previous.matches ? acceptedBuild(previous.job.id) : reject(409, 'Cette demande correspond à un autre traitement.');
+    }
+    const jobId = url.searchParams.get('id') ?? undefined;
+    if (request.method === 'GET' && jobId !== undefined && !buildId.test(jobId)) return reject(400, 'Identification du traitement invalide.');
     const { revision, draft } = await readSharedDraft(database) as { revision: string | null; draft: EditorialDraft | null };
     const station = draft?.stations.find(item => item.id === selection.stationId && !item.archived);
     const media = station?.media.find(item => item.kind === 'audio' && item.language === selection.language && item.sha256 === selection.audioSha256);
     if (!media || !revision) return reject(409, 'Enregistrez le MP3 proposé pour cette station et cette langue.');
     if (request.method === 'GET') {
       await buildJobs.failExpired();
-      const job = await buildJobs.latestAlignment(selection);
+      const job = await buildJobs.latestAlignment(selection, jobId);
       const input: AcousticRequest | null = job && JSON.parse(job.alignment_input);
       return Response.json({ job: job && { id: job.id, status: job.status, runId: job.run_id,
         reference: input?.reference, referenceSha256: input?.referenceSha256,
         result: job.status === 'ready' && job.alignment_result ? JSON.parse(job.alignment_result) : null } });
     }
+    if (expectedRevision !== undefined && expectedRevision !== revision) return reject(409, 'Le brouillon a changé, vérifiez la station avant de relancer.');
     if (media.bytes <= 0 || media.bytes > maxAcousticBytes) return reject(422, 'Limitez le MP3 à 12 Mio et trois minutes par demande.');
-    const reference = acousticReference(value?.reference);
     if (!reference) return reject(422, 'Saisissez un passage par ligne, dans la limite de 3 600 octets et 900 mots.');
-    const job = await buildJobs.enqueueAlignment(revision, env.TESTV1_WORKFLOW_COMMIT!, { ...selection, ...reference, bytes: media.bytes });
+    const job = await buildJobs.enqueueAlignment(revision, env.TESTV1_WORKFLOW_COMMIT!, { ...selection, ...reference, bytes: media.bytes }, requestId);
     if (!job) return reject(409, 'Un traitement est déjà en cours ou le brouillon a changé.');
-    if (!await dispatchBuild(job.id)) return reject(503, 'Le déclenchement GitHub Actions n’a pas pu être confirmé.');
-    return Response.json({ id: job.id }, { status: 202 });
+    return acceptedBuild(job.id);
   }
   if (buildJobs && url.pathname === '/api/prepare' && request.method === 'POST') {
     const body = await readPublicationCommand(request).catch(() => null);
     if (typeof body?.revision !== 'string') return Response.json({ error: 'Révision du brouillon requise.' }, { status: 400 });
-    const queued = await buildJobs.enqueue(body.revision, env.TESTV1_WORKFLOW_COMMIT!);
+    const requestId = body?.requestId;
+    if (requestId !== undefined && (typeof requestId !== 'string' || !buildId.test(requestId))) return Response.json({ error: 'Identifiant de demande invalide.' }, { status: 400 });
+    const queued = await buildJobs.enqueue(body.revision, env.TESTV1_WORKFLOW_COMMIT!, requestId);
     if (!queued) return Response.json({ error: 'Brouillon modifié ou compilation déjà en cours.' }, { status: 409 });
-    if (!await dispatchBuild(queued.job.id)) return Response.json({ error: 'Le déclenchement GitHub Actions n’a pas pu être confirmé.' }, { status: 503 });
-    return Response.json({ id: queued.job.id }, { status: 202 });
+    return acceptedBuild(queued.job.id);
   }
   const isStudio = url.pathname === '/api/studio';
   if (isStudio && buildJobs) await buildJobs.failExpired();
@@ -209,7 +249,7 @@ async function serve(request: Request, env: Env, context: Context) {
       cloudflareStatistics: !!env.STATISTICS_DB,
       ...(buildJobs && mediaStore && env.TESTV1_STUDIO_ENABLED === 'true' ? { studioCapabilities: studioCapabilities() } : {}),
       ...(shared && { ...shared, cloudflareSharedDrafts: true, cloudflareMedia: !!mediaStore, versions: [], active: null, unreadable: [],
-        canBuild: !!buildJobs, canAlign: !!(buildJobs && mediaStore), build: build ?? null, previewVersion: candidate?.public_version ?? null, canPreview: !!candidate,
+        canBuild: !!buildJobs, canListJobs: !!buildJobs, canAlign: !!(buildJobs && mediaStore), build: build ?? null, previewVersion: candidate?.public_version ?? null, canPreview: !!candidate,
         canActivate: false, ...deployment }) }),
       { 'Content-Type': 'application/json; charset=utf-8' });
   }

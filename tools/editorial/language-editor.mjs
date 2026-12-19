@@ -58,9 +58,27 @@ function action(text, callback) {
 export function setupLanguageEditor({ getContext, save, api }) {
   const selector = $('editor-language');
   const audio = $('transcript-audio');
+  const alignmentPanel = $('alignment-panel');
+  const languagePanel = $('language-panel');
+  const acousticStart = $('acoustic-start');
+  const compareButton = $('alignment-form').querySelector('button[type=submit]');
+  const referenceButton = action('Reprendre le texte de la demande', () => {
+    if (!acousticJob?.reference || sameReference(acousticJob.reference)) return;
+    if ($('acoustic-reference').value.trim() && !window.confirm('Remplacer le texte de synchronisation par celui de cette demande ?')) return;
+    $('acoustic-reference').value = acousticJob.reference.join('\n');
+    acousticSeen = true;
+    referenceEdited = true;
+    renderAcousticJob();
+    $('acoustic-reference').focus();
+  });
+  referenceButton.hidden = true;
+  $('acoustic-status').after(referenceButton);
   selector.replaceChildren(...LANGUAGES.map((id) => new Option(names.of(id), id)));
   let context, model, saved, original, comparison, intervalEnd, activeKey;
-  let acousticJob, acousticTimer, acousticResult = false, acousticBusy = false, acousticSeen = false, acousticQuery = 0;
+  let acousticJob, acousticTimer, acousticResult = false, acousticSeen = false, referenceEdited = false, acousticQuery = 0;
+  let acousticRequest, requestedJobId, acousticError;
+  const acousticSends = new Set();
+  const comparisonSends = new Set();
   const undo = [];
 
   function report(message, error = false) {
@@ -69,7 +87,10 @@ export function setupLanguageEditor({ getContext, save, api }) {
   }
 
   const dirty = () => model && JSON.stringify(model) !== JSON.stringify(saved);
-  const askLeave = () => !dirty() || window.confirm('Quitter les changements de langue ou de transcription sans les enregistrer ?');
+  const unsentReference = () => referenceEdited && Boolean($('acoustic-reference').value.trim()) &&
+    !sameReference(acousticJob?.reference);
+  const navigationDirty = () => dirty() || unsentReference();
+  const askLeave = () => !navigationDirty() || window.confirm('Quitter les changements de langue ou de transcription sans les enregistrer ?');
   const checkpoint = () => {
     const latest = JSON.stringify(model);
     if (undo.at(-1) !== latest) undo.push(latest);
@@ -104,39 +125,85 @@ export function setupLanguageEditor({ getContext, save, api }) {
   const sameReference = (reference) => JSON.stringify(reference) === JSON.stringify(acousticReference());
   const acousticPending = () => ['queued', 'dispatching', 'running'].includes(acousticJob?.status);
   const acousticSelection = () => ({ stationId: context.station.id, language: context.language, audioSha256: context.sha256 });
+  const canWatchAcoustic = () => context?.canAlign && languagePanel.open && alignmentPanel.open && !alignmentPanel.hidden;
+
+  function pauseAcousticPolling() {
+    clearTimeout(acousticTimer);
+    acousticQuery++;
+    acousticRequest = undefined;
+  }
+
+  function syncAcousticControls() {
+    const sending = acousticSends.has(activeKey);
+    const checking = acousticRequest?.query === acousticQuery;
+    acousticStart.disabled = sending || checking || acousticPending();
+    acousticStart.classList.toggle('is-busy', sending);
+    acousticStart.setAttribute('aria-busy', String(sending));
+  }
+
+  function syncComparisonControls() {
+    const sending = comparisonSends.has(activeKey);
+    compareButton.disabled = sending;
+    compareButton.classList.toggle('is-busy', sending);
+    compareButton.setAttribute('aria-busy', String(sending));
+  }
 
   function renderAcousticJob() {
-    $('acoustic-start').disabled = acousticBusy || acousticPending();
-    if (!acousticJob) return;
+    syncAcousticControls();
+    referenceButton.hidden = true;
+    if (acousticSends.has(activeKey)) {
+      $('acoustic-status').textContent = 'Envoi de la demande…';
+      return;
+    }
+    if (!acousticJob) {
+      if (acousticError) $('acoustic-status').textContent = acousticError;
+      return;
+    }
     const labels = { queued: 'Demande enregistrée', dispatching: 'En attente du runner GitHub', running: 'Analyse en cours',
-      failed: 'Analyse interrompue. Vérifiez la durée du MP3 puis relancez si nécessaire.', ready: 'Proposition prête pour la relecture' };
-    $('acoustic-status').textContent = labels[acousticJob.status] + (acousticJob.runId ? ` · exécution ${acousticJob.runId}` : '');
+      failed: 'Analyse interrompue. Vérifiez la durée du MP3 puis relancez si nécessaire.', ready: 'Proposition prête pour la relecture',
+      cancelled: 'Analyse annulée' };
+    $('acoustic-status').textContent = (labels[acousticJob.status] ?? 'Traitement enregistré') + (acousticJob.runId ? ` · exécution ${acousticJob.runId}` : '');
     if (acousticJob.status === 'ready') {
       if (sameReference(acousticJob.reference) && acousticJob.result?.comparison) showComparison(acousticJob.result.comparison, true);
       else {
         if (acousticResult) clearComparison();
+        if (requestedJobId && acousticJob.result?.comparison) {
+          showComparison(acousticJob.result.comparison, true);
+          $('alignment-apply').hidden = true;
+        }
+        referenceButton.hidden = !acousticJob.reference?.length;
         $('acoustic-status').textContent += ' · Le texte affiché a changé depuis cette demande.';
       }
     }
+    if (acousticError) $('acoustic-status').textContent = `${acousticError} · ${$('acoustic-status').textContent}`;
   }
 
   async function loadAcousticJob() {
-    if (!context?.canAlign) return;
+    if (!canWatchAcoustic() || acousticSends.has(activeKey)) return;
     clearTimeout(acousticTimer);
-    const key = activeKey;
-    const query = ++acousticQuery;
+    if (acousticRequest?.query === acousticQuery) return;
+    const request = { key: activeKey, query: acousticQuery };
+    acousticRequest = request;
+    syncAcousticControls();
+    const current = () => request.query === acousticQuery && request.key === activeKey && canWatchAcoustic();
     try {
-      const { job } = await api(`alignment?${new URLSearchParams(acousticSelection())}`);
-      if (query !== acousticQuery || key !== activeKey) return;
+      const { job } = await api(`alignment?${new URLSearchParams({ ...acousticSelection(), ...(requestedJobId ? { id: requestedJobId } : {}) })}`);
+      if (!current()) return;
       if (job && !acousticSeen && !$('acoustic-reference').value.trim()) $('acoustic-reference').value = job.reference.join('\n');
       acousticSeen = true;
       acousticJob = job;
       renderAcousticJob();
-      if (acousticPending()) acousticTimer = setTimeout(loadAcousticJob, 3500);
+      if (!job && requestedJobId) $('acoustic-status').textContent = 'Ce traitement est indisponible pour le MP3 actuel.';
+      if (acousticPending()) acousticTimer = setTimeout(loadAcousticJob, 6000);
     } catch (error) {
-      if (query === acousticQuery && key === activeKey) {
+      if (current()) {
         $('acoustic-status').textContent = error.message;
-        if (acousticPending()) acousticTimer = setTimeout(loadAcousticJob, 7000);
+        if (acousticPending()) acousticTimer = setTimeout(loadAcousticJob, 10000);
+      }
+    } finally {
+      if (acousticRequest === request) {
+        acousticRequest = undefined;
+        syncAcousticControls();
       }
     }
   }
@@ -255,25 +322,41 @@ export function setupLanguageEditor({ getContext, save, api }) {
     renderStatus();
   }
 
-  function refresh(reset = false) {
+  function refresh(reset = false, watchJobs = true) {
     const previous = context;
     context = getContext(selector.value);
-    if (!context?.station) { activeKey = undefined; model = undefined; return; }
+    if (!context?.station) {
+      pauseAcousticPolling();
+      activeKey = undefined;
+      model = undefined;
+      return;
+    }
     const { station, language, mediaUrl } = context;
     const key = `${station.id}:${language}:${context.sha256 ?? ''}`;
     const script = station.transcripts?.[language];
     const translation = station.translations?.[language];
-    if (!reset && key === activeKey && previous?.station.archived === station.archived) { renderStatus(); return; }
+    if (!reset && key === activeKey && previous?.station.archived === station.archived) {
+      if (!dirty() && JSON.stringify(translation) !== JSON.stringify(previous?.station.translations?.[language])) {
+        model.fields = clone(translation?.fields ?? {});
+        model.translationReview = translation?.status ?? 'draft';
+        saved = clone(model);
+        renderTranslation();
+      }
+      renderStatus();
+      return;
+    }
     activeKey = key;
-    acousticQuery++;
-    clearTimeout(acousticTimer);
+    pauseAcousticPolling();
     acousticJob = null;
+    requestedJobId = undefined;
+    acousticError = undefined;
     acousticSeen = false;
-    acousticBusy = false;
+    referenceEdited = false;
     $('acoustic-reference').value = '';
     $('acoustic-text-file').value = '';
     $('acoustic-status').textContent = '';
     renderAcousticJob();
+    syncComparisonControls();
     original = undefined;
     undo.length = 0;
     model = {
@@ -292,7 +375,7 @@ export function setupLanguageEditor({ getContext, save, api }) {
     $('transcript-player').hidden = !mediaUrl;
     renderTranslation();
     renderTranscript();
-    if ($('alignment-panel').open) void loadAcousticJob();
+    if (watchJobs) void loadAcousticJob();
     if (!context.original) return;
     const params = new URLSearchParams({ stationId: station.id, language });
     api(`languages?${params}`).then((result) => {
@@ -302,11 +385,12 @@ export function setupLanguageEditor({ getContext, save, api }) {
     }).catch(() => { if (activeKey === key) report('Le texte d’origine est momentanément indisponible.', true); });
   }
 
-  function openLanguage(language) {
+  function openLanguage(language, watchJobs = true) {
+    if (!LANGUAGES.includes(language)) return false;
     if (language === context?.language) return true;
     if (!askLeave()) { selector.value = context.language; return false; }
     selector.value = language;
-    refresh(true);
+    refresh(true, watchJobs);
     return true;
   }
   selector.addEventListener('change', () => { openLanguage(selector.value); });
@@ -391,31 +475,44 @@ export function setupLanguageEditor({ getContext, save, api }) {
 
   $('alignment-form').addEventListener('submit', async (event) => {
     event.preventDefault();
-    const button = event.submitter;
     const key = activeKey;
-    button.disabled = true;
+    const query = acousticQuery;
+    if (comparisonSends.has(key)) return;
+    comparisonSends.add(key);
+    syncComparisonControls();
     clearComparison();
+    $('alignment-report').textContent = 'Examen des observations…';
+    const current = () => activeKey === key && query === acousticQuery;
     try {
       const { language, station, sha256 } = context;
       const file = $('alignment-file').files[0];
       if (!file || file.size > 440 * 1024) throw new Error('Sélectionnez un fichier JSON de 440 Kio maximum.');
-      const observations = JSON.parse(await file.text());
       const referenceSource = $('alignment-reference').value;
+      const referenceSegments = referenceSource === 'manual' ? model.rows.map(({ text }) => text) : undefined;
+      const observations = JSON.parse(await file.text());
+      if (!current()) return;
       const result = await api('languages/compare', 'POST', {
         stationId: station.id, language, audioSha256: sha256, referenceSource, observations,
-        ...(referenceSource === 'manual' ? { referenceSegments: model.rows.map(({ text }) => text) } : {}),
+        ...(referenceSegments ? { referenceSegments } : {}),
       });
-      if (activeKey !== key) return;
+      if (!current()) return;
       showComparison(result.comparison);
     } catch (error) {
-      if (activeKey === key) $('alignment-report').textContent = error instanceof SyntaxError ? 'Le fichier JSON est illisible.' : error.message;
-    } finally { button.disabled = false; }
+      if (current()) $('alignment-report').textContent = error instanceof SyntaxError ? 'Le fichier JSON est illisible.' : error.message;
+    } finally {
+      comparisonSends.delete(key);
+      syncComparisonControls();
+    }
   });
-  $('alignment-panel').addEventListener('toggle', () => {
-    if ($('alignment-panel').open) void loadAcousticJob();
-  });
+  const watchPanel = () => {
+    if (canWatchAcoustic()) void loadAcousticJob();
+    else pauseAcousticPolling();
+  };
+  alignmentPanel.addEventListener('toggle', watchPanel);
+  languagePanel.addEventListener('toggle', watchPanel);
   $('acoustic-reference').addEventListener('input', () => {
     acousticSeen = true;
+    referenceEdited = true;
     renderAcousticJob();
   });
   $('acoustic-use-narration').addEventListener('click', () => {
@@ -429,6 +526,7 @@ export function setupLanguageEditor({ getContext, save, api }) {
     if (input.value.trim() && input.value.trim() !== narration && !window.confirm('Remplacer le texte à synchroniser par la narration du studio ?')) return;
     input.value = narration;
     acousticSeen = true;
+    referenceEdited = true;
     renderAcousticJob();
     input.focus();
   });
@@ -442,25 +540,32 @@ export function setupLanguageEditor({ getContext, save, api }) {
       if (activeKey !== key) return;
       $('acoustic-reference').value = content;
       acousticSeen = true;
+      referenceEdited = true;
       renderAcousticJob();
     } catch { if (activeKey === key) $('acoustic-status').textContent = 'Impossible de lire ce fichier texte.'; }
   });
   $('acoustic-form').addEventListener('submit', async (event) => {
     event.preventDefault();
-    if (!context?.canAlign || acousticBusy || acousticPending()) return;
+    if (!context?.canAlign || acousticSends.has(activeKey) || acousticRequest?.query === acousticQuery || acousticPending()) return;
     const key = activeKey;
     const reference = acousticReference();
-    acousticBusy = true;
+    pauseAcousticPolling();
+    requestedJobId = undefined;
+    acousticError = undefined;
+    const query = acousticQuery;
+    acousticSends.add(key);
     renderAcousticJob();
     try {
       await api('alignment', 'POST', { ...acousticSelection(), reference });
-      if (activeKey !== key) return;
-      clearComparison();
-      await loadAcousticJob();
+      if (activeKey === key && query === acousticQuery) clearComparison();
     } catch (error) {
-      if (activeKey === key) $('acoustic-status').textContent = error.message;
+      if (activeKey === key && query === acousticQuery) acousticError = $('acoustic-status').textContent = error.message;
     } finally {
-      if (activeKey === key) { acousticBusy = false; $('acoustic-start').disabled = acousticPending(); }
+      acousticSends.delete(key);
+      if (activeKey === key) {
+        syncAcousticControls();
+        void loadAcousticJob();
+      }
     }
   });
   $('alignment-apply').addEventListener('click', () => {
@@ -473,5 +578,26 @@ export function setupLanguageEditor({ getContext, save, api }) {
     report('Propositions reprises pour relecture. Les bornes de passages manquantes sont à saisir à l’écoute.');
   });
 
-  return { refresh, dirty, askLeave, openLanguage };
+  return { refresh, dirty, navigationDirty, askLeave, openLanguage, openJob: async (id, language = context?.language) => {
+    if (!openLanguage(language, false)) return false;
+    pauseAcousticPolling();
+    requestedJobId = id;
+    acousticJob = undefined;
+    acousticError = undefined;
+    clearComparison();
+    if (!referenceEdited) {
+      $('acoustic-reference').value = '';
+      acousticSeen = false;
+    }
+    languagePanel.open = true;
+    alignmentPanel.open = true;
+    if (!context?.canAlign) {
+      report('Ce traitement est indisponible pour le MP3 actuel.', true);
+      return false;
+    }
+    $('acoustic-status').textContent = 'Recherche du traitement…';
+    renderAcousticJob();
+    await loadAcousticJob();
+    return true;
+  } };
 }

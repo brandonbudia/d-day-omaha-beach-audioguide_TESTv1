@@ -67,6 +67,8 @@ test('editorial build preserves its draft snapshot, is claimed by one run and ca
     reference: ['Bonjour, musée.'], referenceSha256: '2'.repeat(64), bytes: 42 };
   const alignment = await builds.enqueueAlignment('c'.repeat(64), code, alignmentInput);
   assert(alignment);
+  assert.equal((await builds.enqueueAlignment('c'.repeat(64), code, alignmentInput))?.id, alignment.id);
+  assert.equal(await builds.enqueueAlignment('c'.repeat(64), code, { ...alignmentInput, referenceSha256: '3'.repeat(64) }), null);
   assert.equal(await builds.enqueue('c'.repeat(64), code), null);
   assert.equal((await builds.latest())?.id, delayed.job.id);
   await builds.dispatching(alignment.id);
@@ -79,16 +81,31 @@ test('editorial build preserves its draft snapshot, is claimed by one run and ca
   assert.equal(await builds.finishAlignment(alignment.id, code, 44, 2, '{}'), null);
   assert.equal((await builds.finishAlignment(alignment.id, code, 44, 1, '{}'))?.id, alignment.id);
   assert.equal((await builds.latestAlignment(alignmentInput))?.status, 'ready');
+  assert.equal((await builds.latestAlignment(alignmentInput, alignment.id))?.id, alignment.id);
+  assert.equal(await builds.latestAlignment(alignmentInput, id), null);
   assert.equal(await builds.latestAlignment({ ...alignmentInput, audioSha256: 'b'.repeat(64) }), null);
   assert.equal((await builds.load(alignment.id))?.public_version, null);
 
   const selection = studioSelection({ station: '23', operation: 'synthesize', languages: ['fr', 'en'] });
   assert(selection);
-  const studio = await builds.enqueueStudio('c'.repeat(64), code, selection);
+  const requestId = '30000000-0000-4000-8000-000000000000';
+  const studio = await builds.enqueueStudio('c'.repeat(64), code, selection, requestId);
   assert(studio);
-  assert.equal(await builds.enqueueStudio('c'.repeat(64), code, selection), null);
+  assert.equal(studio.id, requestId);
+  assert.equal((await builds.enqueueStudio('c'.repeat(64), code, { ...selection, languages: ['en', 'fr'] }))?.id, studio.id);
+  assert.equal(await builds.enqueueStudio('c'.repeat(64), code, { ...selection, station: '22' }), null);
+  assert.deepEqual((await builds.summaries(studio.id)).jobs[0], {
+    id: studio.id, kind: 'synthesize', station: '23', languages: ['fr', 'en'], status: 'queued', runId: null,
+    createdAt: time, updatedAt: time, canCancel: true, resultAvailable: false, errorCount: null, audioSha256: null,
+    revision: 'c'.repeat(64), version: null,
+  });
+  assert.equal((await builds.summaries()).activeCount, 1);
+  assert.equal((await builds.summaries(alignment.id)).jobs[0].kind, 'alignment');
+  assert.equal((await builds.summaries(alignment.id)).jobs[0].resultAvailable, true);
+  assert.equal((await builds.summaries(alignment.id)).jobs[0].audioSha256, alignmentInput.audioSha256);
   assert.equal(await builds.latestStudio('22', studio.id), null);
   await builds.dispatching(studio.id);
+  assert.equal(await builds.dispatching(studio.id), null, 'repeat requests cannot dispatch twice');
   await builds.dispatched(studio.id, 45);
   sqlite.prepare('UPDATE editorial_draft SET draft=? WHERE slot=1').run('{"title":"Nouvelle correction"}');
   const snapshot = await builds.claim(studio.id, code, 45, 1);
@@ -98,11 +115,22 @@ test('editorial build preserves its draft snapshot, is claimed by one run and ca
   assert.equal(await builds.stageStudioMedia(studio.id, code, 45, 1, 'en', '{}'), null);
   assert.equal(await builds.finishStudio(studio.id, code, 45, 1, '{}'), null);
   assert.equal((await builds.stageStudioMedia(studio.id, code, 45, 2, 'en', '{"attempt":2}'))?.id, studio.id);
-  assert.equal((await builds.finishStudio(studio.id, code, 45, 2, '{"results":[]}'))?.id, studio.id);
+  assert.equal((await builds.finishStudio(studio.id, code, 45, 2, '{"results":[{"language":"fr","error":"private-detail"}]}'))?.id, studio.id);
+  assert.equal((await builds.enqueueStudio('c'.repeat(64), code, selection, requestId))?.status, 'ready');
+  assert.equal(await builds.enqueueStudio('c'.repeat(64), code, { ...selection, station: '22' }, requestId), null);
+  const summaries = await builds.summaries();
+  assert.equal(summaries.activeCount, 0);
+  assert.equal(summaries.jobs.find(job => job.id === studio.id)?.resultAvailable, true);
+  assert.equal(summaries.jobs.find(job => job.id === studio.id)?.errorCount, 1);
+  assert.doesNotMatch(JSON.stringify(summaries), /Nouvelle correction|Bonjour, musée|private-detail|results|draft|alignment_input/);
   assert.equal((await builds.latestStudio('23'))?.id, studio.id);
   assert.equal((sqlite.prepare('SELECT draft FROM editorial_build WHERE id=?').get(studio.id))?.draft, '{}');
   assert.equal((sqlite.prepare('SELECT draft FROM editorial_draft WHERE slot=1').get())?.draft, '{"title":"Nouvelle correction"}');
   assert.equal((await builds.latest())?.id, delayed.job.id);
+  const deliberateRetry = await builds.enqueueStudio('c'.repeat(64), code, selection);
+  assert(deliberateRetry && deliberateRetry.id !== studio.id);
+  assert.equal((await builds.cancelStudio(selection.station, deliberateRetry.id))?.id, deliberateRetry.id);
+  assert.equal((await builds.summaries(deliberateRetry.id)).jobs[0].status, 'cancelled');
 });
 
 test('the GitHub dispatch carries only a build identifier and uses the TESTv1 branch', async () => {

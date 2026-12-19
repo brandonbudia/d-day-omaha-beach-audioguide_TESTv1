@@ -28,6 +28,39 @@ export type EditorialBuild = {
   updated_at: number;
 };
 
+type JobRequest = StudioSelection | Omit<AcousticRequest, 'bytes'> | null;
+type JobInput = StudioSelection | AcousticRequest | null;
+type StoredBuild = EditorialBuild & { alignment_input: string | null };
+
+function comparableInput(input: JobRequest) {
+  if (!input) return null;
+  if ('studio' in input) return JSON.stringify({ ...input, languages: [...input.languages].sort(), fields: input.fields && [...input.fields].sort() });
+  const { stationId, language, audioSha256, referenceSha256 } = input;
+  return JSON.stringify({ stationId, language, audioSha256, referenceSha256 });
+}
+
+function matchesRequest(row: StoredBuild, revision: string | undefined, input: JobRequest) {
+  return (revision === undefined || row.revision === revision) &&
+    comparableInput(JSON.parse(row.alignment_input ?? 'null')) === comparableInput(input);
+}
+
+export type EditorialJobSummary = {
+  id: string;
+  kind: 'translate' | 'synthesize' | 'preview' | 'alignment' | 'build';
+  station: string | null;
+  languages: string[];
+  status: EditorialBuild['status'] | 'cancelled';
+  runId: number | null;
+  createdAt: number;
+  updatedAt: number;
+  canCancel: boolean;
+  resultAvailable: boolean;
+  errorCount: number | null;
+  audioSha256: string | null;
+  revision: string;
+  version: string | null;
+};
+
 export function createCloudflareBuildJobs(database: DraftDatabase, now = Date.now) {
   const load = (id: string) => database.prepare(`SELECT ${columns} FROM editorial_build WHERE id = ?`).bind(id).first<EditorialBuild>();
   const latest = () => database.prepare(`SELECT ${columns} FROM editorial_build WHERE alignment_input IS NULL
@@ -47,22 +80,80 @@ export function createCloudflareBuildJobs(database: DraftDatabase, now = Date.no
       .bind(time, time - dispatchLease, time - buildLease).first<{ id: string }>();
   }
 
+  async function findRequest(id: string | undefined, revision: string | undefined, input: JobRequest) {
+    if (!id || !buildId.test(id)) return null;
+    const job = await database.prepare(`SELECT ${columns}, alignment_input FROM editorial_build WHERE id = ?`).bind(id).first<StoredBuild>();
+    return job && { job, matches: matchesRequest(job, revision, input) };
+  }
+
+  // The existing unique pending slot is the cross-administrator lock. A request
+  // UUID is also the job UUID, so a replay remains identifiable after completion.
+  async function enqueueJob(revision: string, commit: string, input: JobInput, requestId?: string) {
+    if (!draftRevision.test(revision) || !codeCommit.test(commit) || (requestId !== undefined && !buildId.test(requestId))) return null;
+    await failExpired();
+    const previous = await findRequest(requestId, revision, input);
+    if (previous) return previous.matches ? { job: previous.job, created: false } : null;
+    const time = now();
+    const alignment = input && !('studio' in input);
+    const job = await database.prepare(`INSERT INTO editorial_build (id, revision, draft, code_sha, status, created_at, updated_at, alignment_input)
+      SELECT ?, revision, ${alignment ? "'{}'" : 'draft'}, ?, 'queued', ?, ?, NULLIF(?, '') FROM editorial_draft WHERE slot = 1 AND revision = ?
+      ON CONFLICT DO NOTHING RETURNING ${columns}`)
+      .bind(requestId ?? crypto.randomUUID(), commit, time, time, input ? JSON.stringify(input) : '', revision).first<EditorialBuild>();
+    if (job) return { job, created: true };
+    // Another request may have won the INSERT with the same UUID or the same
+    // logical job. Return that record and leave dispatch to its atomic claimant.
+    const replay = await findRequest(requestId, revision, input);
+    if (replay) return replay.matches ? { job: replay.job, created: false } : null;
+    const existing = await database.prepare(`SELECT ${columns}, alignment_input FROM editorial_build WHERE slot = 1 AND status IN ${pending}`).first<StoredBuild>();
+    return existing && matchesRequest(existing, revision, input) ? { job: existing, created: false } : null;
+  }
+
   return {
-    load, latest, latestReady, active, failExpired,
+    load, latest, latestReady, active, failExpired, findRequest,
+    async summaries(id?: string, studioEnabled = true): Promise<{ jobs: EditorialJobSummary[]; activeCount: number }> {
+      await failExpired();
+      const selected = id ? 'id = ?' : `id IN (SELECT id FROM editorial_build WHERE slot = 1 AND status IN ${pending}
+        UNION SELECT id FROM (SELECT id FROM editorial_build ORDER BY created_at DESC, rowid DESC LIMIT 30))`;
+      // Only select metadata. In particular, do not aggregate private snapshots,
+      // reference text, synthesized media or raw result objects into this response.
+      const row = await database.prepare(`SELECT json_group_array(json_object(
+        'id', id, 'kind', kind, 'station', station, 'languages', json(languages), 'status', status,
+        'runId', run_id, 'createdAt', created_at, 'updatedAt', updated_at, 'canCancel', can_cancel,
+        'resultAvailable', result_available, 'errorCount', error_count, 'audioSha256', audio_sha, 'revision', revision, 'version', public_version)) AS jobs
+        FROM (SELECT id, revision, run_id, public_version, created_at, updated_at,
+          CASE WHEN alignment_input IS NULL THEN 'build' WHEN json_extract(alignment_input,'$.studio') = 1
+            THEN json_extract(alignment_input,'$.operation') ELSE 'alignment' END AS kind,
+          COALESCE(json_extract(alignment_input,'$.station'), json_extract(alignment_input,'$.stationId')) AS station,
+          CASE WHEN alignment_input IS NULL THEN '[]' WHEN json_extract(alignment_input,'$.studio') = 1
+            THEN json_extract(alignment_input,'$.languages') ELSE json_array(json_extract(alignment_input,'$.language')) END AS languages,
+          CASE WHEN json_extract(alignment_input,'$.studio') = 1 AND status = 'failed'
+            AND json_extract(alignment_result,'$.cancelled') = 1 THEN 'cancelled' ELSE status END AS status,
+          COALESCE(? = 1 AND json_extract(alignment_input,'$.studio') = 1 AND status IN ${pending},0) AS can_cancel,
+          CASE WHEN status <> 'ready' THEN 0 WHEN alignment_input IS NULL THEN public_version IS NOT NULL
+            WHEN json_extract(alignment_input,'$.operation') = 'preview' AND updated_at < ? THEN 0
+            ELSE alignment_result IS NOT NULL END AS result_available,
+          CASE WHEN status = 'ready' AND json_extract(alignment_input,'$.studio') = 1 AND alignment_result IS NOT NULL
+            AND (json_extract(alignment_input,'$.operation') <> 'preview' OR updated_at >= ?)
+            THEN (SELECT COUNT(*) FROM json_each(alignment_result,'$.results') WHERE json_extract(value,'$.error') IS NOT NULL)
+            ELSE NULL END AS error_count,
+          json_extract(alignment_input,'$.audioSha256') AS audio_sha
+          FROM editorial_build WHERE ${selected} ORDER BY (editorial_build.status IN ${pending}) DESC, created_at DESC, rowid DESC LIMIT 30)`)
+        .bind(studioEnabled ? 1 : 0, now() - 3_600_000, now() - 3_600_000, ...(id ? [id] : [])).first<{ jobs: string }>();
+      const jobs: EditorialJobSummary[] = JSON.parse(row?.jobs ?? '[]').map((job: EditorialJobSummary) => ({ ...job,
+        canCancel: Boolean(job.canCancel), resultAvailable: Boolean(job.resultAvailable) }));
+      // There is at most one active record. A filtered query may omit it.
+      const activeCount = id ? Number(Boolean(await database.prepare(`SELECT id FROM editorial_build WHERE slot = 1 AND status IN ${pending}`).first()))
+        : jobs.filter(({ status }) => status === 'queued' || status === 'dispatching' || status === 'running').length;
+      return { jobs, activeCount };
+    },
     latestStudio(station: string, id?: string) {
       return database.prepare(`SELECT ${columns}, alignment_input, alignment_result FROM editorial_build
         WHERE json_extract(alignment_input, '$.studio') = 1 AND json_extract(alignment_input, '$.station') = ?
           AND (? = '' OR id = ?) ORDER BY created_at DESC, rowid DESC LIMIT 1`).bind(station, id ?? '', id ?? '')
         .first<EditorialBuild & { alignment_input: string; alignment_result: string | null }>();
     },
-    async enqueueStudio(revision: string, commit: string, input: StudioSelection) {
-      if (!draftRevision.test(revision) || !codeCommit.test(commit)) return null;
-      await failExpired();
-      const time = now();
-      return database.prepare(`INSERT INTO editorial_build (id, revision, draft, code_sha, status, created_at, updated_at, alignment_input)
-        SELECT ?, revision, draft, ?, 'queued', ?, ?, ? FROM editorial_draft WHERE slot = 1 AND revision = ?
-        ON CONFLICT DO NOTHING RETURNING ${columns}`)
-        .bind(crypto.randomUUID(), commit, time, time, JSON.stringify(input), revision).first<EditorialBuild>();
+    async enqueueStudio(revision: string, commit: string, input: StudioSelection, requestId?: string) {
+      return (await enqueueJob(revision, commit, input, requestId))?.job ?? null;
     },
     cancelStudio(station: string, id: string) {
       return database.prepare(`UPDATE editorial_build SET status = 'failed', draft = '{}', alignment_result = '{"cancelled":true}', updated_at = ?
@@ -74,33 +165,18 @@ export function createCloudflareBuildJobs(database: DraftDatabase, now = Date.no
         WHERE json_extract(alignment_input, '$.studio') = 1 AND json_extract(alignment_input, '$.operation') = 'preview'
           AND updated_at < ? AND alignment_result IS NOT NULL AND status = 'ready' RETURNING id`).bind(now() - 3_600_000).first<{ id: string }>();
     },
-    latestAlignment(selection: AcousticSelection) {
+    latestAlignment(selection: AcousticSelection, id?: string) {
       return database.prepare(`SELECT ${columns}, alignment_input, alignment_result FROM editorial_build
         WHERE json_extract(alignment_input, '$.stationId') = ? AND json_extract(alignment_input, '$.language') = ?
-          AND json_extract(alignment_input, '$.audioSha256') = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`)
-        .bind(selection.stationId, selection.language, selection.audioSha256)
+          AND json_extract(alignment_input, '$.audioSha256') = ? AND (? = '' OR id = ?) ORDER BY created_at DESC, rowid DESC LIMIT 1`)
+        .bind(selection.stationId, selection.language, selection.audioSha256, id ?? '', id ?? '')
         .first<EditorialBuild & { alignment_input: string; alignment_result: string | null }>();
     },
-    async enqueueAlignment(revision: string, commit: string, input: AcousticRequest) {
-      if (!draftRevision.test(revision) || !codeCommit.test(commit)) return null;
-      await failExpired();
-      const time = now();
-      return database.prepare(`INSERT INTO editorial_build (id, revision, draft, code_sha, status, created_at, updated_at, alignment_input)
-        SELECT ?, revision, '{}', ?, 'queued', ?, ?, ? FROM editorial_draft WHERE slot = 1 AND revision = ?
-        ON CONFLICT DO NOTHING RETURNING ${columns}`)
-        .bind(crypto.randomUUID(), commit, time, time, JSON.stringify(input), revision).first<EditorialBuild>();
+    async enqueueAlignment(revision: string, commit: string, input: AcousticRequest, requestId?: string) {
+      return (await enqueueJob(revision, commit, input, requestId))?.job ?? null;
     },
-    async enqueue(revision: string, commit: string) {
-      if (!draftRevision.test(revision) || !codeCommit.test(commit)) return null;
-      await failExpired();
-      const time = now();
-      const job = await database.prepare(`INSERT INTO editorial_build (id, revision, draft, code_sha, status, created_at, updated_at)
-        SELECT ?, revision, draft, ?, 'queued', ?, ? FROM editorial_draft WHERE slot = 1 AND revision = ?
-        ON CONFLICT DO NOTHING RETURNING ${columns}`)
-        .bind(crypto.randomUUID(), commit, time, time, revision).first<EditorialBuild>();
-      if (job) return { job, created: true };
-      const existing = await active();
-      return existing?.revision === revision ? { job: existing, created: false } : null;
+    async enqueue(revision: string, commit: string, requestId?: string) {
+      return enqueueJob(revision, commit, null, requestId);
     },
     dispatching(id: string) {
       return database.prepare(`UPDATE editorial_build SET status = 'dispatching', updated_at = ?
