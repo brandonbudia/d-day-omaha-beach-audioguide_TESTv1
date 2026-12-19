@@ -36,9 +36,9 @@
       <details class="publication" id="museum-settings" hidden>
         <summary>Paramètres du musée</summary>
         <form>
-          <p class="muted">Laissez un champ vide pour utiliser la valeur par défaut. Les paramètres restent privés jusqu’à la publication du candidat.</p>
+          <p class="muted">Laissez un champ vide pour utiliser la valeur par défaut. Les paramètres restent privés jusqu’à la publication sur le site.</p>
           <div class="form-actions">
-            <button type="submit" class="primary" disabled>Enregistrer les paramètres</button>
+            <button type="submit" disabled>Enregistrer les paramètres</button>
             <button type="button" disabled>Rétablir tous les paramètres par défaut</button>
           </div>
           <p role="status" aria-live="polite"></p>
@@ -144,20 +144,23 @@
         </div>
       </details>
       <details class="publication" id="publication" hidden>
-        <summary id="publication-label">Vérification et versions locales</summary>
+        <summary id="publication-label">Publication et historique</summary>
         <div class="publication-grid">
           <section aria-labelledby="draft-state">
             <h2 id="draft-state">Brouillon sur cet ordinateur</h2>
             <p id="storage-status" class="muted" role="status"></p>
             <p id="deployed-version" class="muted" hidden></p>
-            <label class="save-option"><input id="auto-save" type="checkbox"> Enregistrer les champs valides après la saisie</label>
             <div class="transfer">
-              <button type="button" id="persist-draft">Enregistrer le brouillon</button>
+              <button type="button" id="persist-draft" class="primary">Enregistrer les modifications</button>
               <button type="button" id="reload-draft" hidden>Recharger la version enregistrée</button>
             </div>
+            <details class="save-preferences">
+              <summary>Options d’enregistrement</summary>
+              <label class="save-option"><input id="auto-save" type="checkbox"> Enregistrer automatiquement les informations générales après la saisie</label>
+            </details>
             <div class="transfer" id="release-preparation">
               <button type="button" id="validate-draft">Vérifier le brouillon</button>
-              <button type="button" id="prepare-release" class="primary">Préparer un aperçu</button>
+              <button type="button" id="prepare-release" class="primary">Préparer l’aperçu</button>
             </div>
             <details id="draft-history" hidden>
               <summary>Dernières sauvegardes du brouillon</summary>
@@ -171,10 +174,10 @@
             <p id="active-version" class="muted"></p>
             <label>Version à consulter<select id="version-list"></select></label>
             <div class="transfer">
-              <button type="button" id="preview-release">Ouvrir l’aperçu</button>
+              <button type="button" id="preview-release">Voir l’aperçu</button>
               <button type="button" id="activate-release">Activer sur ce poste</button>
               <button type="button" id="cancel-publication" hidden>Annuler la publication</button>
-              <a id="preview-link" target="_blank" rel="noopener noreferrer" hidden>Voir l’audioguide dans un nouvel onglet</a>
+              <a id="preview-link" target="_blank" rel="noopener noreferrer" hidden>Voir l’aperçu dans un nouvel onglet</a>
             </div>
           </section>
         </div>
@@ -241,7 +244,7 @@
           </div>
           <p class="muted" id="reference-title" hidden>Titre anglais de référence · <span lang="en"></span></p>
           <div class="form-actions">
-            <button type="submit" class="primary" id="save">Enregistrer la station</button>
+            <button type="submit" id="save">Enregistrer ces informations</button>
             <span class="muted" id="changes"></span>
           </div>
         </form>
@@ -304,7 +307,7 @@
               <label>État du texte<select id="studio-narration-status">
                 <option value="draft">Brouillon</option><option value="review">À vérifier</option><option value="validated">Validé</option>
               </select></label>
-              <button type="submit" class="primary">Enregistrer la narration</button>
+              <button type="submit">Enregistrer la narration</button>
               <button type="button" id="studio-discard">Annuler les modifications</button>
             </div>
           </form>
@@ -368,7 +371,7 @@
               </div>
               <div class="studio-options"><label><input id="studio-glossary-preserve" type="checkbox"> Conserver le terme original dans les traductions</label></div>
               <div class="form-actions">
-                <button type="submit" class="primary">Enregistrer le terme</button>
+                <button type="submit">Enregistrer le terme</button>
                 <button type="button" id="studio-remove-term" hidden>Retirer ce terme</button>
               </div>
             </form>
@@ -386,7 +389,7 @@
             <div id="translation-fields" class="fields"></div>
             <div class="form-actions">
               <label>État de la traduction<select id="translation-review"><option value="draft">Brouillon</option><option value="review">À vérifier</option><option value="validated">Validé pour la prochaine version</option></select></label>
-              <button type="submit" class="primary">Enregistrer la traduction</button>
+              <button type="submit">Enregistrer la traduction</button>
             </div>
           </form>
           <section id="transcript-panel" aria-labelledby="transcript-heading">
@@ -411,7 +414,7 @@
               <label>Paragraphes de référence non prononcés<textarea id="transcript-reference" rows="3" placeholder="Séparer les paragraphes par une ligne vide"></textarea></label>
               <div class="form-actions">
                 <label>État de la transcription<select id="transcript-review"><option value="draft">Brouillon</option><option value="review">À vérifier</option><option value="validated">Relu à l’écoute</option></select></label>
-                <button type="submit" class="primary" id="transcript-save">Enregistrer la transcription</button>
+                <button type="submit" id="transcript-save">Enregistrer la transcription</button>
               </div>
             </form>
             <details id="alignment-panel">

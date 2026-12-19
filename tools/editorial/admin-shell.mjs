@@ -2,8 +2,8 @@ import { LANGUAGES, summarizeDraft, studioSourceText, studioTextSha256 } from '.
 import { initGuide } from './admin-guide.mjs';
 
 const pages = {
-  dashboard: 'Tableau de bord', stations: 'Stations', studio: 'Studio multilingue', jobs: 'Traitements',
-  museum: 'Paramètres du musée', statistics: 'Statistiques', publication: 'Publication et versions',
+  dashboard: 'Tableau de bord', stations: 'Stations', jobs: 'Traitements',
+  museum: 'Paramètres du musée', statistics: 'Statistiques', publication: 'Publication et historique',
   backups: 'Sauvegardes et récupération', guide: 'Guide d’utilisation',
 };
 const tabs = { overview: 'Informations', media: 'Médias', translations: 'Traductions', audio: 'Audios', sync: 'Synchronisation', review: 'Vérification' };
@@ -29,11 +29,12 @@ function button(text, handler, className = '') {
 
 export function parseAdminRoute(hash) {
   const [path, query] = hash.replace(/^#/, '').split('?');
-  const [page, station, tab] = path.split('/');
+  const [originalPage, station, tab] = path.split('/');
+  const page = originalPage === 'studio' ? 'stations' : originalPage;
   if (!Object.hasOwn(pages, page)) return { page: 'dashboard' };
-  if ((page === 'stations' || page === 'studio') && /^\d{2}$/.test(station ?? '')) {
+  if (page === 'stations' && /^\d{2}$/.test(station ?? '')) {
     const params = new URLSearchParams(query);
-    return { page, station, tab: Object.hasOwn(tabs, tab) ? tab : page === 'studio' ? 'translations' : 'overview',
+    return { page, station, tab: Object.hasOwn(tabs, tab) ? tab : originalPage === 'studio' ? 'translations' : 'overview',
       language: LANGUAGES.includes(params.get('lang')) ? params.get('lang') : undefined,
       job: /^[a-f0-9-]{36}$/.test(params.get('job') ?? '') ? params.get('job') : undefined };
   }
@@ -64,7 +65,7 @@ export function stationFacts(station, original) {
   return { byLanguage, audioCount, textCount, reviewCount, complete, original: !!original };
 }
 
-export function setupAdminShell({ state, selectStation, report, selectLanguage, openJob, save }) {
+export function setupAdminShell({ state, selectStation, report, selectLanguage, openJob, save, preview }) {
   const workspace = $('workspace');
   const header = document.querySelector('.masthead');
   const layout = node('div', 'admin-layout');
@@ -110,10 +111,12 @@ export function setupAdminShell({ state, selectStation, report, selectLanguage, 
   sidebar.id = 'admin-sidebar';
   header.prepend(toggle);
   const headerActions = header.querySelector('.transfer');
-  const globalSave = button('Enregistrer', save, 'primary admin-global-save');
+  const globalSave = button('Enregistrer les modifications', save, 'primary admin-global-save');
+  const globalPreview = button('Enregistrer et prévisualiser', preview, 'admin-global-preview');
+  const editorialActions = node('div', 'editorial-actions');
   const jobLink = link('Traitements', '#jobs', 'admin-header-link');
   jobLink.append(node('span', 'nav-count', '—'));
-  headerActions.prepend(globalSave, jobLink);
+  headerActions.prepend(jobLink);
   const stage = node('div', 'admin-stage');
   const breadcrumb = node('div', 'admin-breadcrumb');
   const pageTitle = node('h2', 'admin-page-title');
@@ -121,13 +124,15 @@ export function setupAdminShell({ state, selectStation, report, selectLanguage, 
   const saveState = node('p', 'admin-save-state');
   saveState.setAttribute('role', 'status');
   const top = node('div', 'admin-page-heading');
-  top.append(breadcrumb, pageTitle, saveState);
+  editorialActions.append(globalSave, globalPreview, saveState);
+  header.append(editorialActions);
+  top.append(breadcrumb, pageTitle);
   const existingSummary = workspace.querySelector('.workspace-summary');
   existingSummary.classList.add('admin-notice');
   workspace.prepend(top);
   workspace.append(stage);
   const routePages = new Map();
-  for (const name of Object.keys(pages).filter(name => name !== 'studio').concat('editor')) {
+  for (const name of Object.keys(pages).concat('editor')) {
     const section = node('section', `admin-page admin-${name}`);
     section.dataset.route = name;
     section.hidden = true;
@@ -139,7 +144,7 @@ export function setupAdminShell({ state, selectStation, report, selectLanguage, 
   const dashboardTitle = node('h3', '', 'État du catalogue');
   dashboardIntro.append(dashboardTitle, $('summary'));
   const quickActions = node('div', 'admin-quick-actions');
-  quickActions.append(button('Créer une station', () => $('add').click(), 'primary'), link('Voir le catalogue', '#stations', 'admin-action'), link('Compiler un aperçu', '#publication', 'admin-action'));
+  quickActions.append(button('Créer une station', () => $('add').click(), 'primary'), link('Voir le catalogue', '#stations', 'admin-action'), link('Préparer l’aperçu', '#publication', 'admin-action'));
   dashboardIntro.append(quickActions);
   const metrics = node('div', 'dashboard-metrics');
   const dashboardBody = node('div', 'dashboard-grid');
@@ -197,15 +202,21 @@ export function setupAdminShell({ state, selectStation, report, selectLanguage, 
   const publicationHint = node('div', 'admin-card publication-explanation');
   publicationHint.append(node('h3', '', 'Du brouillon à la version publique'));
   const sequence = node('ol', 'publication-steps');
-  for (const [title, body] of [['Enregistrer', 'Le travail reste privé.'], ['Compiler', 'Créer un candidat à partir de la révision sauvegardée.'], ['Prévisualiser', 'Vérifier le candidat après authentification.'], ['Publier', 'Rendre la version visible après confirmation.']]) {
+  for (const [title, body] of [['1. Enregistrer les modifications', 'Vos modifications restent privées.'], ['2. Prévisualiser le site', 'Vérifiez l’ensemble du brouillon partagé dans l’aperçu privé.'], ['3. Publier sur le site', 'Toutes les modifications de cette version deviennent visibles après confirmation.']]) {
     const step = node('li');
     step.append(node('strong', '', title), node('span', '', body));
     sequence.append(step);
   }
-  publicationHint.append(sequence, node('p', 'muted', 'La restauration sélectionne une version précédemment publiée. Elle ne remplace pas le brouillon partagé.'));
+  publicationHint.append(sequence, $('deployed-version'), node('p', 'muted', 'Revenir à une ancienne version modifie le site public. Le brouillon partagé reste disponible.'));
   routePages.get('publication').prepend(publicationHint);
   const candidateState = node('p', 'candidate-state');
-  $('version-tools').prepend(candidateState);
+  const previewPanel = node('section', 'preview-stage');
+  previewPanel.append(node('h2', '', '2. Prévisualiser le site'), candidateState, $('release-preparation'));
+  const previewActions = node('div', 'transfer');
+  previewActions.append($('preview-release'), $('preview-link'));
+  previewPanel.append(previewActions, $('publication-job'));
+  $('version-tools').before(previewPanel);
+  $('version-heading').after(node('p', 'muted', 'La publication rend visibles toutes les modifications de la version choisie.'));
   const editor = $('editor');
   routePages.get('editor').append(editor, $('empty-editor'));
   const editorBack = link('Retour au catalogue', '#stations', 'editor-back');
@@ -255,9 +266,9 @@ export function setupAdminShell({ state, selectStation, report, selectLanguage, 
   let started = false;
   const stationHref = (id, tab = 'overview', params = {}) => {
     const query = new URLSearchParams(Object.entries(params).filter(([, value]) => value));
-    return `#${current.page === 'studio' ? 'studio' : 'stations'}/${id}/${tab}${query.size ? `?${query}` : ''}`;
+    return `#stations/${id}/${tab}${query.size ? `?${query}` : ''}`;
   };
-  const sectionName = route => route.station ? 'editor' : route.page === 'studio' ? 'stations' : route.page;
+  const sectionName = route => route.station ? 'editor' : route.page;
   function applyRoute(route, hash, focus = true) {
     const view = state();
     if (!view.draft) return false;
@@ -276,9 +287,11 @@ export function setupAdminShell({ state, selectStation, report, selectLanguage, 
     }
     breadcrumb.replaceChildren(link('Atelier', '#dashboard'), node('span', '', ' / '), route.station ? link(pages[route.page], `#${route.page}`) : node('span', '', pages[route.page]));
     pageTitle.textContent = route.station ? `Station ${route.station} · ${tabs[route.tab]}` : pages[route.page];
-    editorBack.href = `#${route.page === 'studio' ? 'studio' : 'stations'}`;
-    librarySubtitle.textContent = route.page === 'studio' ? 'Choisissez une station pour travailler sur ses sept langues.' : 'Retrouvez vos stations, leurs médias et les éléments qui demandent votre attention.';
-    $('catalog-title').textContent = route.page === 'studio' ? 'Catalogue par langue' : 'Bibliothèque des stations';
+    editorBack.href = '#stations';
+    librarySubtitle.textContent = 'Retrouvez vos stations, leurs médias et les éléments qui demandent votre attention.';
+    $('catalog-title').textContent = 'Bibliothèque des stations';
+    globalSave.hidden = route.page === 'publication' && !!view.studio;
+    globalPreview.hidden = !route.station || !view.studio || view.studio.cloudflareSharedDrafts && !view.studio.canBuild;
     editor.dataset.tab = route.tab ?? 'overview';
     for (const [tab, control] of tabButtons) {
       const active = tab === route.tab;
@@ -360,7 +373,7 @@ export function setupAdminShell({ state, selectStation, report, selectLanguage, 
     }
     interventions.append(link('Voir toutes les stations', '#stations', 'admin-text-link'));
     recent.replaceChildren(node('h3', '', 'Traitements récents'));
-    const labels = { translate: 'Traduction', synthesize: 'Synthèse audio', preview: 'Préécoute', alignment: 'Synchronisation', build: 'Compilation' };
+    const labels = { translate: 'Traduction', synthesize: 'Synthèse audio', preview: 'Préécoute', alignment: 'Synchronisation', build: 'Préparation de l’aperçu' };
     for (const job of (jobs ?? []).slice(0, 4)) {
       const item = link(labels[job.kind] ?? 'Traitement', '#jobs', 'dashboard-row');
       item.append(node('span', 'muted', new Date(job.createdAt).toLocaleString('fr-FR')));
@@ -388,7 +401,7 @@ export function setupAdminShell({ state, selectStation, report, selectLanguage, 
         wizardSteps.append(row);
       }
       for (const [title, detail] of [
-        ['Compilation et aperçu privé', studio?.build?.status === 'ready' && studio.build.revision === studio.revision ? 'Candidat issu du brouillon actuel' : 'Compiler le brouillon actuel'],
+        ['Prévisualiser le site', studio?.previewRevision && studio.previewRevision === studio.revision ? 'Aperçu prêt' : 'Préparer l’aperçu du brouillon actuel'],
         ['Publication', 'Décision explicite après vérification'],
       ]) {
         const row = node('li');
@@ -437,13 +450,28 @@ export function setupAdminShell({ state, selectStation, report, selectLanguage, 
   function updateStatus() {
     const view = state();
     if (!view.draft) return;
-    const label = view.conflict ? 'Conflit de sauvegarde · exportez votre travail' : view.pendingSaves ? 'Enregistrement en cours…' : view.dirty ? 'Saisies à enregistrer' : view.localChanges ? 'Sauvegarde non confirmée' : view.lastSaved ? `Enregistré à ${new Date(view.lastSaved).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}` : 'Brouillon chargé';
+    const currentPreview = !!view.studio?.previewRevision && view.studio.previewRevision === view.studio.revision;
+    const published = currentPreview && view.studio.previewVersion === view.studio.publicVersion;
+    const busy = view.pendingSaves > 0 || !!view.saveOperation || view.publicationBusy || view.mediaBusy;
+    const label = view.conflict ? 'Conflit d’enregistrement · exportez votre travail' : view.savePhase === 'preparing' ? 'Modifications enregistrées · préparation de l’aperçu…' : view.pendingSaves || view.saveOperation ? 'Enregistrement en cours…' : view.saveError ? view.saveError : view.dirty || view.localChanges ? 'Modifications non enregistrées' :
+      published ? 'Version enregistrée et publiée' : view.lastSaved ? `Modifications enregistrées à ${new Date(view.lastSaved).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}${view.studio ? ' · non publiées' : ''}` : view.studio?.revision ? 'Brouillon enregistré · consulter la version publique' : 'Brouillon chargé';
     if (saveState.textContent !== label) saveState.textContent = label;
-    saveState.dataset.state = view.conflict || view.localChanges ? 'warning' : view.pendingSaves ? 'busy' : view.dirty ? 'warning' : 'ready';
-    globalSave.disabled = view.pendingSaves > 0 || view.conflict;
-    globalSave.classList.toggle('is-busy', view.pendingSaves > 0);
-    const build = view.studio?.build;
-    candidateState.textContent = build?.status === 'ready' && build.revision === view.studio.revision ? 'Candidat issu de la révision actuelle du brouillon.' : build?.status === 'ready' ? 'Candidat issu d’une autre révision du brouillon. Vérifiez ou recompilez avant publication.' : 'Compilez un candidat pour vérifier le brouillon.';
+    saveState.dataset.state = view.conflict || view.saveError ? 'warning' : busy ? 'busy' : view.dirty || view.localChanges ? 'warning' : 'ready';
+    globalSave.disabled = globalPreview.disabled = busy || view.conflict;
+    globalSave.classList.toggle('is-busy', view.saveOperation === 'save');
+    globalPreview.classList.toggle('is-busy', view.saveOperation === 'preview');
+    globalSave.textContent = view.saveOperation === 'save' ? 'Enregistrement…' : 'Enregistrer les modifications';
+    globalPreview.textContent = view.saveOperation === 'preview' ? view.savePhase === 'preparing' ? 'Préparation de l’aperçu…' : 'Enregistrement…' : 'Enregistrer et prévisualiser';
+    const pending = ['queued', 'dispatching', 'running'].includes(view.studio?.build?.status);
+    candidateState.textContent = pending ? 'Préparation de l’aperçu en cours. Consultez Traitements pour suivre son avancement.' :
+      currentPreview && !view.dirty && !view.localChanges ? 'Aperçu prêt pour les modifications enregistrées.' :
+      view.studio?.previewVersion ? 'Un aperçu antérieur est disponible. Préparez l’aperçu des modifications actuelles avant publication.' : 'Préparez l’aperçu privé de l’ensemble du brouillon partagé.';
+    const next = view.dirty || view.localChanges || view.conflict || !view.studio?.revision ? 0 :
+      published ? -1 : !currentPreview || pending || view.viewedPreviewRevision !== view.studio.revision ? 1 : 2;
+    [...sequence.children].forEach((step, index) => {
+      if (index === next) step.setAttribute('aria-current', 'step');
+      else step.removeAttribute('aria-current');
+    });
   }
   document.addEventListener('input', () => queueMicrotask(updateStatus));
   document.addEventListener('change', () => queueMicrotask(updateStatus));

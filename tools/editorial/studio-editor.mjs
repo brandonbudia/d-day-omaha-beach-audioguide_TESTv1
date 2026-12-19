@@ -522,13 +522,13 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
     if (narration.value !== savedNarration.text && review.value === 'validated') review.value = 'review';
   });
   $('studio-discard').addEventListener('click', () => loadNarration(read()?.station.studio?.narrations?.[language]));
-  $('studio-narration-form').addEventListener('submit', action(async () => {
+  async function saveNarration() {
     const context = read();
     const currentLanguage = language;
     const previous = context.station.studio?.narrations?.[currentLanguage];
     const value = narration.value.trim();
     const status = review.value;
-    if (!value && previous && !window.confirm('Retirer la narration du brouillon pour cette langue ?')) return;
+    if (!value && previous && !window.confirm('Retirer la narration du brouillon pour cette langue ?')) return false;
     const origin = previous?.origin === 'generated' && previous.text !== value ? 'edited' : previous?.origin ?? 'manual';
     const sourceSha256 = previous?.sourceSha256 && status === 'validated'
       ? await studioTextSha256(studioSourceText(context.station, 'narration')) : previous?.sourceSha256;
@@ -540,7 +540,9 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
     }, 'Narration enregistrée dans le brouillon.');
     loadNarration(read()?.station.studio?.narrations?.[language]);
     refresh();
-  }));
+    return true;
+  }
+  $('studio-narration-form').addEventListener('submit', action(saveNarration));
   $('studio-import-audio').addEventListener('click', action(() => { requireClean(); importAudio(language); }));
   $('studio-edit-timings').addEventListener('click', action(() => { requireClean(); openTimings(language); }));
   versions.addEventListener('change', () => {
@@ -592,7 +594,7 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
       loadGlossaryInputs(glossarySelect.value === '' ? -1 : Number(glossarySelect.value), glossaryLanguage.value);
     });
   }
-  $('studio-glossary-form').addEventListener('submit', action(() => {
+  function saveGlossary() {
     const { term, translation, pronunciation, preserve } = glossaryInputs();
     const index = glossarySelect.value === '' ? glossary.length : Number(glossarySelect.value);
     if (index >= STUDIO_GLOSSARY_LIMIT) throw new Error(`Le glossaire peut contenir ${STUDIO_GLOSSARY_LIMIT} termes.`);
@@ -606,13 +608,25 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
     mutate((draft) => (((draft.studio ??= {}).glossary ??= [])[index] = next), 'Terme enregistré dans le glossaire.');
     refreshGlossary(read().draft.studio?.glossary ?? [], true);
     loadGlossaryInputs(index, lang);
-  }));
+  }
+  $('studio-glossary-form').addEventListener('submit', action(saveGlossary));
   $('studio-remove-term').addEventListener('click', action(() => {
     if (!glossary[glossarySelect.value] || !window.confirm('Retirer ce terme du glossaire ?')) return;
     mutate((draft) => draft.studio.glossary.splice(Number(glossarySelect.value), 1), 'Terme retiré du glossaire.');
     refreshGlossary(read().draft.studio?.glossary ?? [], true);
   }));
-  return { refresh, dirty, askLeave, openLanguage: async (target) => {
+  return { refresh, dirty, askLeave,
+    async saveChanges(validate) {
+      if (narrationDirty()) {
+        validate($('studio-narration-form'), 'Narration');
+        if (!await saveNarration()) throw new Error('Confirmez le retrait de la narration avant d’enregistrer.');
+      }
+      if (glossaryDirty()) {
+        validate($('studio-glossary-form'), 'Glossaire');
+        saveGlossary();
+      }
+    },
+    openLanguage: async (target) => {
     if (!await selectLanguage(target)) return false;
     panel.open = true;
     picker.focus();

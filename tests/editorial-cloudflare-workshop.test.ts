@@ -158,6 +158,7 @@ test('studio exposes the candidate as soon as it reports a completed build', asy
   const studio = await response.json();
   assert.equal(studio.build.status, 'ready');
   assert.equal(studio.previewVersion, candidate);
+  assert.equal(studio.previewRevision, revision);
   assert.ok(studio.versions.some(({ id }: { id: string }) => id === candidate));
   assert.equal(studio.canActivate, true);
 });

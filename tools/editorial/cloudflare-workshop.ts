@@ -198,7 +198,7 @@ async function serve(request: Request, env: Env, context: Context) {
     const requestId = body?.requestId;
     if (requestId !== undefined && (typeof requestId !== 'string' || !buildId.test(requestId))) return Response.json({ error: 'Identifiant de demande invalide.' }, { status: 400 });
     const queued = await buildJobs.enqueue(body.revision, env.TESTV1_WORKFLOW_COMMIT!, requestId);
-    if (!queued) return Response.json({ error: 'Brouillon modifié ou compilation déjà en cours.' }, { status: 409 });
+    if (!queued) return Response.json({ error: 'Brouillon modifié ou préparation d’un aperçu déjà en cours.' }, { status: 409 });
     return acceptedBuild(queued.job.id);
   }
   const isStudio = url.pathname === '/api/studio';
@@ -249,7 +249,8 @@ async function serve(request: Request, env: Env, context: Context) {
       cloudflareStatistics: !!env.STATISTICS_DB,
       ...(buildJobs && mediaStore && env.TESTV1_STUDIO_ENABLED === 'true' ? { studioCapabilities: studioCapabilities() } : {}),
       ...(shared && { ...shared, cloudflareSharedDrafts: true, cloudflareMedia: !!mediaStore, versions: [], active: null, unreadable: [],
-        canBuild: !!buildJobs, canListJobs: !!buildJobs, canAlign: !!(buildJobs && mediaStore), build: build ?? null, previewVersion: candidate?.public_version ?? null, canPreview: !!candidate,
+        canBuild: !!buildJobs, canListJobs: !!buildJobs, canAlign: !!(buildJobs && mediaStore), build: build ?? null, previewVersion: candidate?.public_version ?? null,
+        previewRevision: candidate?.revision ?? null, canPreview: !!candidate,
         canActivate: false, ...deployment }) }),
       { 'Content-Type': 'application/json; charset=utf-8' });
   }

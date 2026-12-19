@@ -28,6 +28,10 @@ test('the full workshop preserves form input across routes, presents jobs and wo
     revision, createdAt: now, updatedAt: now, canCancel: false, resultAvailable: true, errorCount: 0 };
   let conflict = false;
   let builds = 0;
+  let previewRevision = revision;
+  let build = null;
+  let previewReads = 0;
+  let preparedRevision;
   const json = (res, value, code = 200) => res.writeHead(code, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
   try {
     server = createServer(async (req, res) => {
@@ -35,9 +39,9 @@ test('the full workshop preserves form input across routes, presents jobs and wo
       const path = url.pathname;
       if (path === '/catalog.json') return json(res, catalog);
       if (path === '/api/studio') return json(res, { enabled: true, draft, revision, publicVersion: version, active: version, versions: [{ id: version, createdAt: now - 60_000 }, { id: candidate, createdAt: now }], unreadable: [],
-        canBuild: true, canAlign: false, canListJobs: true, canPreview: true, canActivate: true, previewVersion: candidate,
+        canBuild: true, canAlign: false, canListJobs: true, canPreview: true, canActivate: true, previewVersion: candidate, previewRevision,
         cloudflarePublication: { baseline: version, generation: 'fixture' }, cloudflareStatistics: true, cloudflareSharedDrafts: true, cloudflareMedia: true,
-        studioCapabilities: { translate: true }, build: null });
+        studioCapabilities: { translate: true }, build });
       if (path === '/api/jobs') return json(res, { jobs: [job], activeCount: 0 });
       if (path === '/api/studio-job' && req.method === 'GET') return json(res, { job: { ...job, results: [] } });
       if (path === '/api/statistics') return json(res, { error: 'Rapport statistique simulé indisponible.' }, 503);
@@ -46,11 +50,21 @@ test('the full workshop preserves form input across routes, presents jobs and wo
         const chunks = []; for await (const chunk of req) chunks.push(chunk);
         const value = JSON.parse(Buffer.concat(chunks).toString());
         if (conflict || value.revision !== revision) return json(res, { error: 'Conflit de sauvegarde simulé.' }, 409);
-        saves++; draft = value.draft; revision = 'b'.repeat(64); return json(res, { revision });
+        await new Promise(resolve => setTimeout(resolve, 200));
+        saves++; draft = value.draft; revision = String(saves).padStart(64, '0'); return json(res, { revision });
       }
       if (path === '/api/prepare' && req.method === 'POST') {
+        const chunks = []; for await (const chunk of req) chunks.push(chunk);
+        const value = JSON.parse(Buffer.concat(chunks).toString());
+        preparedRevision = value.revision;
+        if (preparedRevision !== revision) return json(res, { error: 'Révision obsolète.' }, 409);
         builds++; await new Promise(resolve => setTimeout(resolve, 300));
+        build = { id: jobId, status: 'running', revision };
         return json(res, { id: jobId, dispatchConfirmed: true }, 202);
+      }
+      if (path === '/api/preview' && req.method === 'POST') {
+        previewReads++;
+        return json(res, { url: 'https://private-preview.example.test/' });
       }
       if (path.startsWith('/api/')) return json(res, { error: 'Donnée de recette indisponible.' }, 404);
       const file = path === '/' ? 'index.html' : path.slice(1);
@@ -64,6 +78,7 @@ test('the full workshop preserves form input across routes, presents jobs and wo
     const tab = await browser.openTab();
     await tab.navigate();
     await tab.waitFor(() => document.querySelector('.admin-page-title')?.textContent === 'Tableau de bord');
+    assert.equal(await tab.evaluate(() => document.querySelectorAll('.admin-nav [data-page="studio"]').length), 0);
     const shots = process.env.ADMIN_SCREENSHOT_DIR;
     const capture = async name => {
       if (!shots) return;
@@ -91,15 +106,45 @@ test('the full workshop preserves form input across routes, presents jobs and wo
     await tab.evaluate(() => { const title = document.querySelector('#station-form [name=title]'); title.value = 'Modification isolée'; title.dispatchEvent(new Event('input', { bubbles:true })); });
     await tab.click('#admin-tab-translations');
     await tab.waitFor(() => document.querySelector('#editor').dataset.tab === 'translations');
+    await tab.evaluate(() => {
+      const narration = document.querySelector('#studio-narration');
+      narration.value = 'Narration enregistrée par le bouton principal.';
+      narration.dispatchEvent(new Event('input', { bubbles:true }));
+      const language = document.querySelector('#editor-language');
+      language.value = 'en'; language.dispatchEvent(new Event('change', { bubbles:true }));
+      const translation = document.querySelector('#translation-fields [name=title]');
+      translation.value = 'Workshop test'; translation.dispatchEvent(new Event('input', { bubbles:true }));
+    });
     await capture('04-studio');
     await go('#dashboard');
     await tab.waitFor(() => !document.querySelector('.admin-dashboard').hidden);
     await go('#stations/03/overview');
     await tab.waitFor(() => document.querySelector('#editor').dataset.tab === 'overview');
     assert.equal(await tab.evaluate(() => document.querySelector('#station-form [name=title]').value), 'Modification isolée');
-    await tab.click('#save');
-    await tab.waitFor(() => document.querySelector('#status').textContent.includes('enregistré à distance'));
+    await tab.click('#admin-tab-translations');
+    await tab.evaluate(() => {
+      const review = document.querySelector('#translation-review');
+      review.value = 'validated'; review.dispatchEvent(new Event('change', { bubbles:true }));
+    });
+    await tab.click('.admin-global-preview');
+    await tab.waitFor(() => document.querySelector('#status').textContent.includes('Complétez les champs traduits'));
+    assert.equal(saves, 0);
+    assert.equal(builds, 0);
+    assert.match(await tab.evaluate(() => document.querySelector('#status').textContent), /Secteur|Texte de la fiche/);
+    await tab.evaluate(() => {
+      const review = document.querySelector('#translation-review');
+      review.value = 'draft'; review.dispatchEvent(new Event('change', { bubbles:true }));
+    });
+    await tab.click('#admin-tab-audio');
+    await tab.evaluate(() => {
+      const save = document.querySelector('.admin-global-save'); save.click(); save.dispatchEvent(new MouseEvent('click', { bubbles:true }));
+    });
+    await tab.waitFor(() => document.querySelector('.admin-global-save').disabled && document.querySelector('.admin-global-save').textContent === 'Enregistrement…');
+    await tab.waitFor(() => document.querySelector('#status').textContent.includes('Modifications enregistrées à distance'));
     assert.equal(saves, 1);
+    assert.equal(draft.stations.find(item => item.id === '03').title, 'Modification isolée');
+    assert.equal(draft.stations.find(item => item.id === '03').studio.narrations.fr.text, 'Narration enregistrée par le bouton principal.');
+    assert.equal(draft.stations.find(item => item.id === '03').translations.en.fields.title, 'Workshop test');
     await go('#dashboard');
     await tab.waitFor(() => !document.querySelector('.admin-dashboard').hidden);
     await tab.click('.admin-quick-actions button');
@@ -120,12 +165,38 @@ test('the full workshop preserves form input across routes, presents jobs and wo
     await go('#publication');
     await tab.waitFor(() => !document.querySelector('.admin-publication').hidden);
     await tab.evaluate(id => { const versions = document.querySelector('#version-list'); versions.value = id; versions.dispatchEvent(new Event('change')); }, candidate);
-    assert.equal(await tab.evaluate(() => document.querySelector('#preview-release').disabled || document.querySelector('#activate-release').disabled), false);
+    assert.equal(await tab.evaluate(() => document.querySelector('#preview-release').disabled), false);
+    assert.equal(await tab.evaluate(() => document.querySelector('#activate-release').disabled), true);
     await capture('06-publication');
-    await tab.evaluate(() => { const element = document.querySelector('#prepare-release'); element.click(); element.dispatchEvent(new MouseEvent('click', { bubbles:true })); });
-    assert.equal(await tab.evaluate(() => document.querySelector('#prepare-release').textContent), 'Envoi de la demande…');
-    await tab.waitFor(() => document.querySelector('#publication-status').textContent.includes('Demande de compilation enregistrée'));
+    await go('#studio/03/audio');
+    await tab.waitFor(() => document.querySelector('#editor').dataset.tab === 'audio');
+    assert.equal(await tab.evaluate(() => document.querySelector('.admin-nav [aria-current=page]').dataset.page), 'stations');
+    await tab.evaluate(() => { const title = document.querySelector('#station-form [name=title]'); title.value = ''; title.dispatchEvent(new Event('input', {bubbles:true})); });
+    await tab.click('.admin-global-preview');
+    await tab.waitFor(() => document.querySelector('#status').hasAttribute('data-error') && document.querySelector('#editor').dataset.tab === 'overview');
+    assert.match(await tab.evaluate(() => document.querySelector('#status').textContent), /Informations de la station/);
+    assert.equal(saves, 2);
+    assert.equal(builds, 0);
+    await tab.evaluate(() => { const title = document.querySelector('#station-form [name=title]'); title.value = 'Aperçu de recette'; title.dispatchEvent(new Event('input', {bubbles:true})); });
+    await tab.click('#admin-tab-audio');
+    await tab.evaluate(() => { const element = document.querySelector('.admin-global-preview'); element.click(); element.dispatchEvent(new MouseEvent('click', { bubbles:true })); });
+    await tab.waitFor(() => document.querySelector('#publication-status').textContent.includes('Demande de préparation de l’aperçu enregistrée'));
     assert.equal(builds, 1);
+    assert.equal(saves, 3);
+    assert.equal(preparedRevision, revision);
+    assert(await tab.evaluate(() => document.querySelector('#activate-release').disabled));
+    // The durable runner completes. Reusing the exact saved revision must not create another build.
+    previewRevision = revision;
+    build = { id: jobId, status: 'ready', revision };
+    await go('#stations/03/audio');
+    await tab.waitFor(() => document.querySelector('#editor').dataset.tab === 'audio');
+    await tab.click('.admin-global-preview');
+    await tab.waitFor(() => document.querySelector('#publication-status').textContent.includes('aperçu des modifications enregistrées est prêt'));
+    assert.equal(builds, 1);
+    assert.equal(saves, 3);
+    await tab.waitFor(() => !document.querySelector('#preview-link').hidden);
+    assert.equal(await tab.evaluate(() => document.querySelector('#preview-link').href), 'https://private-preview.example.test/stop/03?hl=fr');
+    assert.equal(previewReads, 1);
     for (const route of ['#museum', '#statistics', '#backups', '#guide']) await go(route);
     await tab.waitFor(() => !document.querySelector('.admin-guide').hidden);
     await capture('07-guide');
@@ -144,9 +215,10 @@ test('the full workshop preserves form input across routes, presents jobs and wo
     await go('#stations/03/overview');
     await tab.waitFor(() => document.querySelector('#editor').dataset.tab === 'overview');
     await tab.evaluate(() => { const title = document.querySelector('#station-form [name=title]'); title.value = 'Correction concurrente'; title.dispatchEvent(new Event('input', {bubbles:true})); });
-    await tab.click('#save');
+    await tab.click('.admin-global-preview');
     await tab.waitFor(() => document.querySelector('#status').textContent.includes('Conflit de sauvegarde'));
-    assert.equal(saves, 2);
+    assert.equal(saves, 3);
+    assert.equal(builds, 1);
     assert.equal(await tab.evaluate(() => document.querySelector('#station-form [name=title]').value), 'Correction concurrente');
     const errors = tab.events.filter(({ type }) => type === 'Runtime.exceptionThrown');
     assert.equal(errors.length, 0, JSON.stringify(errors));

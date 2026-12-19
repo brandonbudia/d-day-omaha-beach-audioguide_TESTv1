@@ -89,6 +89,8 @@ export function setupLanguageEditor({ getContext, save, api }) {
   }
 
   const dirty = () => model && JSON.stringify(model) !== JSON.stringify(saved);
+  const translationDirty = () => model && saved && (JSON.stringify(model.fields) !== JSON.stringify(saved.fields) || model.translationReview !== saved.translationReview);
+  const transcriptDirty = () => model && saved && (JSON.stringify(model.rows) !== JSON.stringify(saved.rows) || model.review !== saved.review || model.reference !== saved.reference);
   const unsentReference = () => referenceEdited && Boolean($('acoustic-reference').value.trim()) &&
     !sameReference(acousticJob?.reference);
   const navigationDirty = () => dirty() || unsentReference();
@@ -402,13 +404,16 @@ export function setupLanguageEditor({ getContext, save, api }) {
   $('translation-form').addEventListener('submit', (event) => {
     event.preventDefault();
     const { station, language } = context;
-    if (model.translationReview === 'validated' && Object.keys(STATION_FIELDS).some((key) =>
-      (key === 'title' || station[key]?.trim()) && !model.fields[key]?.trim())) { report('Complétez les champs traduits avant de valider la fiche.', true); return; }
+    const missing = Object.keys(STATION_FIELDS).filter(key => (key === 'title' || station[key]?.trim()) && !model.fields[key]?.trim());
+    if (model.translationReview === 'validated' && missing.length) {
+      report(`Complétez les champs traduits avant de valider la fiche : ${missing.map(key => labels[key]).join(', ')}.`, true);
+      return;
+    }
     const translation = { id: station.id, language, status: model.translationReview, fields: clone(model.fields) };
     if (save(station.id, 'translations', language, translation)) {
       saved.fields = clone(model.fields); saved.translationReview = model.translationReview;
       $('translation-form').querySelector('[type=submit]').focus();
-      report('Traduction enregistrée dans le brouillon.');
+      report('Traduction ajoutée aux modifications.');
     }
   });
   $('transcript-add').addEventListener('click', () => {
@@ -472,7 +477,7 @@ export function setupLanguageEditor({ getContext, save, api }) {
       const transcript = { id: station.id, language, review: model.review, audioSha256: sha256, corpusRevision, segments, untimedPhrases, referenceOnlyParagraphs };
       if (save(station.id, 'transcripts', language, transcript)) {
         saved = { ...saved, rows: clone(model.rows), review: model.review, reference: model.reference };
-        report('Transcription enregistrée. Préparez un aperçu pour vérifier le surlignage du lecteur.');
+        report('Transcription ajoutée aux modifications. Préparez un aperçu pour vérifier le surlignage du lecteur.');
       }
     } catch (error) { report(error instanceof SyntaxError ? 'Le JSON des repères mot à mot est invalide.' : error.message, true); }
   });
@@ -583,7 +588,18 @@ export function setupLanguageEditor({ getContext, save, api }) {
   });
 
   return { refresh, dirty, navigationDirty, askLeave, openLanguage,
-    pendingSection: () => model && saved && (JSON.stringify(model.fields) !== JSON.stringify(saved.fields) || model.translationReview !== saved.translationReview) ? 'translations' : 'sync',
+    pendingSection: () => translationDirty() ? 'translations' : 'sync',
+    saveChanges(submit) {
+      if (translationDirty()) {
+        submit($('translation-form'), 'Traduction de la fiche');
+        if (translationDirty()) throw new Error($('transcript-status').hasAttribute('data-error') ? $('transcript-status').textContent : 'La traduction de la fiche reste à enregistrer.');
+      }
+      if (transcriptDirty()) {
+        submit($('transcript-form'), 'Transcription');
+        if (transcriptDirty()) throw new Error($('transcript-status').hasAttribute('data-error') ? $('transcript-status').textContent : 'Confirmez la relecture ou choisissez un état de transcription non validé.');
+      }
+    },
+    hasUnsentReference: unsentReference,
     openJob: async (id, language = context?.language) => {
     if (!openLanguage(language, false)) return false;
     pauseAcousticPolling();

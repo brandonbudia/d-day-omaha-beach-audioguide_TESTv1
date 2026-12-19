@@ -1,5 +1,5 @@
 const pendingStates = new Set(['queued', 'dispatching', 'running']);
-const labels = { translate: 'Traduction', synthesize: 'Génération audio', preview: 'Préécoute', alignment: 'Synchronisation', build: 'Compilation' };
+const labels = { translate: 'Traduction', synthesize: 'Génération audio', preview: 'Préécoute', alignment: 'Synchronisation', build: 'Préparation de l’aperçu' };
 const statuses = { queued: 'Demande enregistrée', dispatching: 'En attente du runner', running: 'En cours', ready: 'Terminé', failed: 'Intervention nécessaire', cancelled: 'Annulé' };
 const names = new Intl.DisplayNames('fr', { type: 'language' });
 const duration = (a, b) => {

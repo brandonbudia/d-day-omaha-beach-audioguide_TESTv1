@@ -77,7 +77,7 @@ export function createCloudflarePublication(database: DraftDatabase, plan: Plan 
         cloudflarePublication: { baseline: plan.baseline, generation } };
     },
     async activate(request: Request) {
-      if (!plan) return conflict('Préparez un nouveau candidat avant de modifier la version publique.');
+      if (!plan) return conflict('Préparez un nouvel aperçu avant de modifier la version publique.');
       let data: { id?: string; active?: string; generation?: string };
       try {
         data = await readPublicationCommand(request);

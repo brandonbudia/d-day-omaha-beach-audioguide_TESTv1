@@ -235,7 +235,7 @@ export function setupMuseumEditor({ panel, read, save, upload, canUpload }) {
     try {
       save(validateMuseum(model));
       refresh(true);
-      report('Paramètres ajoutés au brouillon. Compilez un candidat pour vérifier le résultat avant publication.');
+      report('Paramètres ajoutés aux modifications. Prévisualisez le site pour vérifier le résultat avant publication.');
     } catch (error) { report(error.message, true); }
   });
   reset.addEventListener('click', () => {
@@ -247,5 +247,6 @@ export function setupMuseumEditor({ panel, read, save, upload, canUpload }) {
   return {
     refresh,
     dirty: () => busy || changed || Object.values(images).some(({ file }) => file.files.length > 0),
+    saveProblem: () => status.hasAttribute('data-error') ? status.textContent : '',
   };
 }
