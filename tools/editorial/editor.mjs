@@ -5,6 +5,8 @@ import { setupBackupEditor } from './backup-editor.mjs';
 import { setupMuseumEditor } from './museum-editor.mjs';
 import { setupStatisticsDashboard } from './statistics-dashboard.mjs';
 import { setupStudioEditor } from './studio-editor.mjs';
+import { setupAdminShell, stationFacts } from './admin-shell.mjs';
+import { setupAdminJobs, createTrackedRequests } from './admin-jobs.mjs';
 
 const $ = (id) => document.getElementById(id);
 const form = $('station-form');
@@ -25,6 +27,10 @@ let conflict = false;
 let publicationBusy = false;
 let autoSaveTimer;
 let publicationTimer;
+let adminShell, adminJobs, lastSaved;
+let mediaBusy = false;
+let requestStorage;
+try { requestStorage = sessionStorage; } catch { /* The backend still enforces the active slot. */ }
 
 const sharedDraft = () => studio?.remote || studio?.cloudflareSharedDrafts;
 const storagePlace = () => sharedDraft() ? 'à distance' : 'sur ce poste';
@@ -33,6 +39,7 @@ const hasMediaStore = () => studio && (!studio.cloudflareSharedDrafts || studio.
 function status(message, error = false) {
   $('status').textContent = message;
   $('status').toggleAttribute('data-error', error);
+  adminShell?.updateStatus();
 }
 
 function currentStation() {
@@ -53,7 +60,7 @@ function hasPendingInputs() {
   return hasUnsavedEdits() || languages.dirty() || museumEditor?.dirty() || narrationStudio?.dirty();
 }
 
-async function api(path, method = 'GET', value) {
+async function rawApi(path, method = 'GET', value) {
   const response = await fetch('/api/' + path, {
     method,
     ...(cloudflareVisitorUrl && { redirect: 'manual' }),
@@ -63,6 +70,14 @@ async function api(path, method = 'GET', value) {
   const result = await response.json();
   if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status });
   return result;
+}
+const tracked = createTrackedRequests(rawApi, requestStorage, undefined, () => window.confirm('Une demande correspondante est terminée. Après vérification dans Traitements, souhaitez-vous vraiment lancer une nouvelle demande ?'));
+async function api(path, method = 'GET', value) {
+  if (studio?.canListJobs && method === 'POST' && ['studio-job', 'alignment', 'prepare'].includes(path)) {
+    try { return await tracked(path, value); }
+    finally { void adminJobs?.refresh(); }
+  }
+  return rawApi(path, method, value);
 }
 
 function persistDraft() {
@@ -76,6 +91,7 @@ function persistDraft() {
       if (conflict) throw new Error('Conflit de sauvegarde. Exportez votre travail avant de recharger.');
       const { revision } = await api('draft', 'PUT', { draft: snapshot, revision: studio.revision });
       studio.revision = revision;
+      lastSaved = Date.now();
       if (snapshot === draft) {
         localChanges = false;
         status(`Brouillon enregistré ${storagePlace()}.`);
@@ -135,7 +151,7 @@ function render() {
   $('editor').hidden = !station;
   $('empty-editor').hidden = Boolean(station);
   narrationStudio?.refresh();
-  if (!station) return;
+  if (!station) { adminShell?.render(); return; }
   const original = baseline.get(selected);
   const active = draft.stations.filter((item) => !item.archived);
   const index = active.findIndex(({ id }) => id === selected);
@@ -160,36 +176,59 @@ function render() {
   renderMedia();
   languages.refresh();
   if ($('language-readiness').open) void renderLanguageReadiness();
+  adminShell?.render();
 }
 
 function renderList() {
   const normalize = (value) => value.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
   const search = normalize($('search').value.trim());
+  const changes = summarizeDraft(draft, catalog);
+  const filter = adminShell?.filter.value ?? 'all';
+  const sorting = adminShell?.sort.value ?? 'order';
   const items = draft.stations.filter((station) => station.archived === archived &&
     normalize(`${station.id} ${station.title} ${station.sector}`).includes(search));
+  const entries = items.map(station => ({ station, original: baseline.get(station.id), fact: stationFacts(station, baseline.get(station.id)) }))
+    .filter(({ original, fact }) => filter === 'all' || filter === 'attention' && fact.reviewCount || filter === 'new' && !original || filter === 'historical' && !!original);
+  if (sorting === 'title') entries.sort((a,b) => a.station.title.localeCompare(b.station.title,'fr'));
+  if (sorting === 'audio') entries.sort((a,b) => b.fact.audioCount - a.fact.audioCount);
   const archivedCount = draft.stations.filter((station) => station.archived).length;
   $('active-filter').textContent = `Actives (${draft.stations.length - archivedCount})`;
   $('archived-filter').textContent = `Archivées (${archivedCount})`;
   $('active-filter').setAttribute('aria-pressed', String(!archived));
   $('archived-filter').setAttribute('aria-pressed', String(archived));
-  const rows = items.map((station) => {
+  const rows = entries.map(({ station, original, fact }) => {
     const item = document.createElement('li');
     const button = document.createElement('button');
-    const id = document.createElement('span');
-    const title = document.createElement('span');
-    id.textContent = station.id;
-    id.className = 'index';
+    const identity = document.createElement('span');
+    identity.className = 'station-row-title';
+    const proposal = station.media.find(media => media.kind === 'image');
+    const source = proposalUrl(station.id, proposal) ?? original?.imageUrl;
+    const image = document.createElement(source ? 'img' : 'span');
+    if (source) { image.src = source; image.loading = 'lazy'; image.decoding = 'async'; image.alt = ''; }
+    else { image.className = 'station-image-placeholder'; image.setAttribute('aria-hidden', 'true'); }
+    const copy = document.createElement('span');
+    const title = document.createElement('strong');
+    const detail = document.createElement('small');
     const prefix = `${station.id}. `;
     title.textContent = station.title.startsWith(prefix) ? station.title.slice(prefix.length) : station.title;
+    detail.textContent = `${station.id}${station.sector ? ` · ${station.sector}` : ''}`;
+    copy.append(title, detail); identity.append(image, copy);
     button.type = 'button';
     button.dataset.station = station.id;
     if (station.id === selected) button.setAttribute('aria-current', 'true');
-    button.append(id, title);
+    const badge = document.createElement('span');
+    badge.className = 'status-chip';
+    badge.textContent = station.archived ? 'Archivée' : !original ? 'Nouvelle' : changes.edited.includes(station.id) ? 'Modifiée' : 'Historique';
+    const audio = document.createElement('span'); audio.className = 'station-value'; audio.textContent = `${fact.audioCount}/7 pistes`;
+    const attention = document.createElement('span'); attention.className = `status-chip ${fact.reviewCount ? 'attention' : ''}`;
+    attention.textContent = fact.reviewCount ? `${fact.reviewCount} langue(s)` : 'Détail';
+    const arrow = document.createElement('span'); arrow.className = 'station-arrow'; arrow.textContent = '›'; arrow.setAttribute('aria-hidden', 'true');
+    button.append(identity, badge, audio, attention, arrow);
     item.append(button);
     return item;
   });
   $('stations').replaceChildren(...rows);
-  $('empty-list').hidden = items.length > 0;
+  $('empty-list').hidden = entries.length > 0;
 }
 
 const proposalKey = (id, { kind, language, sha256 }) => `${id}:${kind}:${language}:${sha256}`;
@@ -301,16 +340,18 @@ function removeProposalUrl(id, proposal) {
 }
 
 window.addEventListener('beforeunload', (event) => {
-  if (draft && (hasPendingInputs() || localChanges)) event.preventDefault();
+  if (draft && (hasPendingInputs() || languages.navigationDirty?.() || localChanges || pendingSaves || mediaBusy)) event.preventDefault();
 });
 
 function selectStation(id) {
-  if (selected === id || !canLeave()) return;
+  if (selected === id) return true;
+  if (!canLeave() || mediaBusy) return false;
   selected = id;
   $('media-form').reset();
   syncMediaInput();
   render();
   $('station-heading').focus();
+  return true;
 }
 
 function syncMediaInput() {
@@ -347,9 +388,7 @@ function renderLanguageRow(station, original, language, published) {
   button.type = 'button';
   button.textContent = languageNames.of(language);
   button.addEventListener('click', () => {
-    if (!languages.openLanguage(language)) return;
-    $('language-panel').open = true;
-    $('editor-language').focus();
+    adminShell?.openStation(station.id, 'sync', { lang: language });
   });
   const summary = document.createElement('span');
   const narrationLabel = narration ? narration.status === 'validated' ? 'Narration validée' : 'Narration à vérifier' : '';
@@ -360,7 +399,7 @@ function renderLanguageRow(station, original, language, published) {
     openStudio.type = 'button';
     openStudio.textContent = 'Studio';
     openStudio.setAttribute('aria-label', `Studio · ${languageNames.of(language)}`);
-    openStudio.addEventListener('click', () => void narrationStudio.openLanguage(language));
+    openStudio.addEventListener('click', () => adminShell?.openStation(station.id, 'translations', { lang: language }));
     row.append(openStudio);
   }
   return row;
@@ -395,18 +434,22 @@ $('language-readiness').addEventListener('toggle', (event) => {
 $('search').addEventListener('input', renderList);
 $('stations').addEventListener('click', (event) => {
   const button = event.target.closest('[data-station]');
-  if (button) selectStation(button.dataset.station);
+  if (button) {
+    if (adminShell) adminShell.openStation(button.dataset.station, adminShell.current().page === 'studio' ? 'translations' : 'overview');
+    else selectStation(button.dataset.station);
+  }
 });
 for (const [id, value] of [['active-filter', false], ['archived-filter', true]]) {
   $(id).addEventListener('click', () => { archived = value; renderList(); });
 }
 $('add').addEventListener('click', () => {
-  if (!canLeave()) return;
+  if (!canLeave() || mediaBusy) return;
   changeDraft((next) => {
     selected = addStation(next);
     archived = false;
     $('search').value = '';
   }, 'Nouvelle station ajoutée au brouillon.');
+  adminShell?.openStation(selected, 'overview');
   form.elements.title.focus();
 });
 $('duplicate-station').addEventListener('click', () => {
@@ -420,6 +463,7 @@ $('duplicate-station').addEventListener('click', () => {
     archived = false;
     $('search').value = '';
   }, 'Copie créée dans le brouillon. Vérifiez le titre et les contenus par langue.');
+  adminShell?.openStation(selected, 'overview');
   form.elements.title.focus();
 });
 form.addEventListener('input', () => {
@@ -474,6 +518,7 @@ $('inspect-audio').addEventListener('click', async (event) => {
 $('media-kind').addEventListener('change', syncMediaInput);
 $('media-form').addEventListener('submit', async (event) => {
   event.preventDefault();
+  if (mediaBusy) return;
   if (hasUnsavedEdits() || languages.dirty() || narrationStudio?.dirty()) {
     status('Enregistrez d’abord les modifications de la station.', true);
     return;
@@ -484,7 +529,10 @@ $('media-form').addEventListener('submit', async (event) => {
   const credit = $('media-credit').value.trim();
   const file = $('media-file').files[0];
   const submit = event.submitter;
+  mediaBusy = true;
   submit.disabled = true;
+  submit.classList.add('is-busy');
+  submit.setAttribute('aria-busy', 'true');
   try {
     status('Vérification du fichier…');
     const media = hasMediaStore() ? await uploadMedia(file, kind) : await inspectMedia(file, kind);
@@ -509,7 +557,7 @@ $('media-form').addEventListener('submit', async (event) => {
     $('media-form').reset();
     syncMediaInput();
   } catch (error) { status(error.message, true); }
-  finally { submit.disabled = false; }
+  finally { mediaBusy = false; submit.disabled = false; submit.classList.remove('is-busy'); submit.removeAttribute('aria-busy'); }
 });
 
 async function uploadMedia(file, kind, repair = false) {
@@ -552,7 +600,10 @@ const backup = setupBackupEditor({
   },
   async restore(target, current, report) {
     const workspace = $('workspace');
-    const locked = [workspace.previousElementSibling, ...[...workspace.children].filter((element) => element !== backup.panel)];
+    const stage = workspace.querySelector('.admin-stage');
+    const locked = [workspace.previousElementSibling, document.querySelector('.admin-sidebar'),
+      ...[...workspace.children].filter(element => element !== stage && element !== backup.panel),
+      ...[...(stage?.children ?? [])].filter(element => !element.contains(backup.panel))].filter(Boolean);
     const previous = locked.map((element) => element.inert);
     locked.forEach((element) => { element.inert = true; });
     try {
@@ -564,6 +615,7 @@ const backup = setupBackupEditor({
       }
       const { revision } = await api('draft', 'PUT', { draft: target.draft, revision: current.revision });
       studio.revision = revision;
+      lastSaved = Date.now();
       draft = target.draft;
       selected = draft.stations.find((station) => !station.archived)?.id;
       archived = false;
@@ -742,6 +794,7 @@ function renderPublication() {
     : studio.remote
     ? publishedBefore(selectedVersion) ? 'Restaurer cette version' : 'Publier cette version'
     : studio.active ? 'Remplacer la version locale' : 'Activer sur ce poste';
+  adminShell?.updateStatus();
 }
 
 function displayVersions(preferred) {
@@ -785,13 +838,18 @@ async function refreshVersions(preferred) {
 }
 
 async function publicationAction(work) {
+  if (publicationBusy || pendingSaves || mediaBusy) return;
   if (hasPendingInputs()) { publishStatus('Enregistrez vos modifications dans le brouillon avant de continuer.', true); return; }
   publicationBusy = true;
+  publishStatus('Envoi de la demande…');
+  const action = document.activeElement?.closest?.('button');
+  action?.classList.add('is-busy');
+  action?.setAttribute('aria-busy', 'true');
   $('preview-link').hidden = true;
   renderPublication();
   try { await work(); }
   catch (error) { publishStatus(error.message, true); }
-  finally { publicationBusy = false; renderPublication(); }
+  finally { publicationBusy = false; action?.classList.remove('is-busy'); action?.removeAttribute('aria-busy'); renderPublication(); }
 }
 
 $('version-list').addEventListener('change', () => { $('preview-link').hidden = true; renderPublication(); });
@@ -935,9 +993,9 @@ $('validate-draft').addEventListener('click', () => publicationAction(async () =
 }));
 $('prepare-release').addEventListener('click', () => publicationAction(async () => {
   if (studio.canBuild) {
-    await api('prepare', 'POST', { revision: studio.revision });
+    const result = await api('prepare', 'POST', { revision: studio.revision });
     await refreshVersions();
-    publishStatus('Demande de compilation enregistrée.');
+    publishStatus(result.dispatchConfirmed === false ? 'Demande enregistrée. Confirmation du runner en attente.' : 'Demande de compilation enregistrée.');
     return;
   }
   publishStatus('Création et vérification de l’aperçu…');
@@ -953,6 +1011,7 @@ $('preview-release').addEventListener('click', () => publicationAction(async () 
   publishStatus('L’aperçu est disponible dans un onglet séparé.');
 }));
 $('activate-release').addEventListener('click', () => {
+  if (publicationBusy || pendingSaves || mediaBusy) return;
   const selected = $('version-list').selectedOptions[0];
   const action = studio.cloudflarePublication ? selected?.value === studio.cloudflarePublication.baseline ? 'Restaurer TESTv1 en ligne' : 'Publier TESTv1 en ligne'
     : studio.remote ? publishedBefore(selected?.value) ? 'Restaurer en ligne' : 'Publier en ligne' : 'Activer sur ce poste';
@@ -1080,11 +1139,10 @@ try {
       updateDraft(next, message);
     },
     openTimings(language) {
-      if (!languages.openLanguage(language)) return;
-      $('language-panel').open = true;
-      $('editor-language').focus();
+      adminShell?.openStation(selected, 'sync', { lang: language });
     },
     importAudio(language) {
+      adminShell?.openStation(selected, 'media');
       $('media-panel').open = true;
       $('media-kind').value = 'audio';
       $('audio-language').value = language;
@@ -1115,8 +1173,49 @@ try {
   $('catalog').hidden = false;
   $('import').disabled = false;
   $('export').disabled = false;
+  adminShell = setupAdminShell({
+    state: () => ({ draft, catalog, baseline, studio, selected, conflict, pendingSaves, localChanges,
+      dirty: hasPendingInputs(), lastSaved }), selectStation, report: status,
+    async selectLanguage(tab, language) {
+      if (tab === 'sync') languages.openLanguage(language);
+      else if (tab === 'audio' || tab === 'translations') {
+        await narrationStudio?.openLanguage(language);
+        if (tab === 'translations' && !languages.navigationDirty()) languages.openLanguage(language);
+      }
+    },
+    async openJob(route) {
+      if (route.tab === 'sync') await languages.openJob(route.job, route.language);
+      else await narrationStudio?.openJob(route.job, route.language);
+    },
+    save() {
+      if (hasUnsavedEdits()) {
+        adminShell.openStation(selected, 'overview'); form.requestSubmit(); return;
+      }
+      if (museumEditor?.dirty()) {
+        adminShell.navigate('#museum'); $('museum-settings').querySelector('form').requestSubmit(); return;
+      }
+      if (languages.dirty() || narrationStudio?.dirty()) {
+        status('Utilisez Enregistrer dans le formulaire de langue, de narration ou de glossaire modifié.', true);
+        return;
+      }
+      if (studio) $('persist-draft').click();
+      else status('Le brouillon est enregistré sur ce poste.');
+    },
+  });
+  for (const control of [adminShell.filter, adminShell.sort]) control.addEventListener('change', renderList);
+  adminJobs = setupAdminJobs({ container: adminShell.jobPage, enabled: () => !!studio?.canListJobs, api,
+    onChange: (jobs, stale) => adminShell.setJobs(jobs, stale),
+    isVisible: () => adminShell.current().page === 'jobs', stationTitle: id => draft.stations.find(station => station.id === id)?.title,
+    onOpen(job) {
+      if (job.kind === 'build') { adminShell.navigate('#publication'); return; }
+      const tab = job.kind === 'alignment' ? 'sync' : job.kind === 'translate' ? 'translations' : 'audio';
+      adminShell.openStation(job.station, tab, { lang: job.languages[0], job: job.id });
+    },
+  });
   syncMediaInput();
   render();
+  adminShell.start();
+  void adminJobs.refresh();
 } catch (error) {
   $('summary').textContent = 'Atelier indisponible';
   status(error.message, true);

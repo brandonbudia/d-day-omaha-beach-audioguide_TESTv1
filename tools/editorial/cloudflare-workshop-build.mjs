@@ -12,7 +12,8 @@ await mkdir(output);
 const types = { 'index.html': 'text/html', 'editor.css': 'text/css', 'editor.mjs': 'application/javascript',
   'draft.mjs': 'application/javascript', 'media.mjs': 'application/javascript', 'language-editor.mjs': 'application/javascript',
   'backup.mjs': 'application/javascript', 'backup-editor.mjs': 'application/javascript', 'museum-editor.mjs': 'application/javascript',
-  'statistics-dashboard.mjs': 'application/javascript', 'studio-editor.mjs': 'application/javascript' };
+  'statistics-dashboard.mjs': 'application/javascript', 'studio-editor.mjs': 'application/javascript',
+  'admin.css': 'text/css', 'admin-shell.mjs': 'application/javascript', 'admin-jobs.mjs': 'application/javascript', 'admin-guide.mjs': 'application/javascript' };
 const assets = await Promise.all(Object.entries(types).map(async ([name, type]) => [
   '/' + name, { type, text: await readFile(join(source, name), 'utf8') },
 ]));

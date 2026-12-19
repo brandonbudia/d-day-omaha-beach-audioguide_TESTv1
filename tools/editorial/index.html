@@ -6,6 +6,7 @@
     <meta name="color-scheme" content="light">
     <title>Atelier éditorial · D-Day Omaha</title>
     <link rel="stylesheet" href="/editor.css">
+    <link rel="stylesheet" href="/admin.css">
     <script type="module" src="/editor.mjs"></script>
   </head>
   <body>
@@ -289,7 +290,7 @@
         </details>
         <details class="media" id="narration-studio" hidden>
           <summary>Studio multilingue</summary>
-          <label for="studio-language">Langue de travail</label>
+          <label for="studio-language">Langue de la narration</label>
           <select id="studio-language"></select>
           <p id="studio-language-status" class="muted" role="status"></p>
           <form id="studio-narration-form">
@@ -376,7 +377,7 @@
         </details>
         <details class="media" id="language-panel">
           <summary>Langues et transcriptions</summary>
-          <label for="editor-language">Langue à éditer</label>
+          <label for="editor-language">Langue de la fiche ou des repères</label>
           <select id="editor-language"></select>
           <p id="language-availability" class="muted" role="status"></p>
           <form id="translation-form" hidden>
