@@ -62,6 +62,8 @@ export function setupLanguageEditor({ getContext, save, api }) {
   const languagePanel = $('language-panel');
   const acousticStart = $('acoustic-start');
   const compareButton = $('alignment-form').querySelector('button[type=submit]');
+  const acousticLabel = acousticStart.textContent;
+  const compareLabel = compareButton.textContent;
   const referenceButton = action('Reprendre le texte de la demande', () => {
     if (!acousticJob?.reference || sameReference(acousticJob.reference)) return;
     if ($('acoustic-reference').value.trim() && !window.confirm('Remplacer le texte de synchronisation par celui de cette demande ?')) return;
@@ -137,6 +139,7 @@ export function setupLanguageEditor({ getContext, save, api }) {
     const sending = acousticSends.has(activeKey);
     const checking = acousticRequest?.query === acousticQuery;
     acousticStart.disabled = sending || checking || acousticPending();
+    acousticStart.textContent = sending ? 'Envoi de la demande…' : acousticLabel;
     acousticStart.classList.toggle('is-busy', sending);
     acousticStart.setAttribute('aria-busy', String(sending));
   }
@@ -144,6 +147,7 @@ export function setupLanguageEditor({ getContext, save, api }) {
   function syncComparisonControls() {
     const sending = comparisonSends.has(activeKey);
     compareButton.disabled = sending;
+    compareButton.textContent = sending ? 'Comparaison en cours…' : compareLabel;
     compareButton.classList.toggle('is-busy', sending);
     compareButton.setAttribute('aria-busy', String(sending));
   }
@@ -578,7 +582,9 @@ export function setupLanguageEditor({ getContext, save, api }) {
     report('Propositions reprises pour relecture. Les bornes de passages manquantes sont à saisir à l’écoute.');
   });
 
-  return { refresh, dirty, navigationDirty, askLeave, openLanguage, openJob: async (id, language = context?.language) => {
+  return { refresh, dirty, navigationDirty, askLeave, openLanguage,
+    pendingSection: () => model && saved && (JSON.stringify(model.fields) !== JSON.stringify(saved.fields) || model.translationReview !== saved.translationReview) ? 'translations' : 'sync',
+    openJob: async (id, language = context?.language) => {
     if (!openLanguage(language, false)) return false;
     pauseAcousticPolling();
     requestedJobId = id;

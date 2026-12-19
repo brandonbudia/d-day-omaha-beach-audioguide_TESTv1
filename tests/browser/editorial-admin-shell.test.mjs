@@ -85,7 +85,7 @@ test('the full workshop preserves form input across routes, presents jobs and wo
     await tab.click('[data-station="03"]');
     await tab.waitFor(() => document.querySelector('#editor').dataset.tab === 'overview');
     await tab.click('.admin-wizard button');
-    assert.equal(await tab.evaluate(() => document.querySelectorAll('.wizard-steps li').length), 6);
+    assert.equal(await tab.evaluate(() => document.querySelectorAll('.wizard-steps li').length), 8);
     await tab.click('.admin-wizard button');
     await capture('03-editeur');
     await tab.evaluate(() => { const title = document.querySelector('#station-form [name=title]'); title.value = 'Modification isolée'; title.dispatchEvent(new Event('input', { bubbles:true })); });
@@ -100,6 +100,16 @@ test('the full workshop preserves form input across routes, presents jobs and wo
     await tab.click('#save');
     await tab.waitFor(() => document.querySelector('#status').textContent.includes('enregistré à distance'));
     assert.equal(saves, 1);
+    await go('#dashboard');
+    await tab.waitFor(() => !document.querySelector('.admin-dashboard').hidden);
+    await tab.click('.admin-quick-actions button');
+    await tab.waitFor(() => location.hash.includes('/04/overview') && document.querySelector('#status').textContent.includes('enregistré à distance'));
+    assert.equal(saves, 2);
+    await tab.click('.admin-wizard button');
+    for (const [tabName, control] of [['media', '#media-form'], ['translations', '#studio-narration-form'], ['audio', '#studio-audio-title'], ['sync', '#transcript-panel'], ['review', '.language-matrix']]) {
+      await tab.click(`#admin-tab-${tabName}`);
+      await tab.waitFor(([name, selector]) => document.querySelector('#editor').dataset.tab === name && Boolean(document.querySelector(selector)?.getClientRects().length), [tabName, control]);
+    }
     await go('#jobs');
     await tab.waitFor(() => document.querySelector('.admin-job h3')?.textContent.includes('Traduction'));
     await capture('05-traitements');
@@ -113,6 +123,7 @@ test('the full workshop preserves form input across routes, presents jobs and wo
     assert.equal(await tab.evaluate(() => document.querySelector('#preview-release').disabled || document.querySelector('#activate-release').disabled), false);
     await capture('06-publication');
     await tab.evaluate(() => { const element = document.querySelector('#prepare-release'); element.click(); element.dispatchEvent(new MouseEvent('click', { bubbles:true })); });
+    assert.equal(await tab.evaluate(() => document.querySelector('#prepare-release').textContent), 'Envoi de la demande…');
     await tab.waitFor(() => document.querySelector('#publication-status').textContent.includes('Demande de compilation enregistrée'));
     assert.equal(builds, 1);
     for (const route of ['#museum', '#statistics', '#backups', '#guide']) await go(route);
@@ -135,7 +146,7 @@ test('the full workshop preserves form input across routes, presents jobs and wo
     await tab.evaluate(() => { const title = document.querySelector('#station-form [name=title]'); title.value = 'Correction concurrente'; title.dispatchEvent(new Event('input', {bubbles:true})); });
     await tab.click('#save');
     await tab.waitFor(() => document.querySelector('#status').textContent.includes('Conflit de sauvegarde'));
-    assert.equal(saves, 1);
+    assert.equal(saves, 2);
     assert.equal(await tab.evaluate(() => document.querySelector('#station-form [name=title]').value), 'Correction concurrente');
     const errors = tab.events.filter(({ type }) => type === 'Runtime.exceptionThrown');
     assert.equal(errors.length, 0, JSON.stringify(errors));

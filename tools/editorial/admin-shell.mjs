@@ -147,11 +147,17 @@ export function setupAdminShell({ state, selectStation, report, selectLanguage, 
   const recent = node('section', 'admin-card');
   const statusCard = node('section', 'admin-card dashboard-status');
   const statisticsState = node('p', 'muted');
+  const backupState = node('p', 'muted');
   const updateStatistics = () => {
     statisticsState.textContent = $('statistics-coverage').textContent.trim() || 'État de la collecte à consulter dans Statistiques.';
   };
   new MutationObserver(updateStatistics).observe($('statistics-coverage'), { childList: true, characterData: true, subtree: true });
   updateStatistics();
+  const updateBackup = () => {
+    backupState.textContent = $('backup-status').textContent.trim() || 'État de la sauvegarde complète à vérifier dans Sauvegardes.';
+  };
+  new MutationObserver(updateBackup).observe($('backup-status'), { childList: true, characterData: true, subtree: true });
+  updateBackup();
   dashboardBody.append(interventions, recent, statusCard);
   dashboard.append(dashboardIntro, metrics, dashboardBody);
 
@@ -344,6 +350,8 @@ export function setupAdminShell({ state, selectStation, report, selectLanguage, 
       card('Stations à examiner', outstanding.length, `${facts.filter(fact => fact.complete).length} nouvelle(s) complète(s)`),
       card('Traitements actifs', jobs ? jobs.filter(job => ['queued', 'dispatching', 'running'].includes(job.status)).length : '—', jobsError ? 'Actualisation interrompue' : 'File de traitement'));
     interventions.replaceChildren(node('h3', '', 'À poursuivre'));
+    const newFacts = facts.filter(fact => !fact.original);
+    if (newFacts.length) interventions.append(node('p', 'muted', `Nouvelles stations · ${newFacts.reduce((sum, fact) => sum + fact.byLanguage.filter(item => item.needsText).length, 0)} texte(s) à renseigner · ${newFacts.reduce((sum, fact) => sum + fact.byLanguage.filter(item => item.needsAudio).length, 0)} audio(s) manquant(s) · ${newFacts.reduce((sum, fact) => sum + fact.byLanguage.filter(item => item.needsScript || item.scriptMismatch || item.script && item.script.review !== 'validated').length, 0)} synchronisation(s) à préparer ou relire.`));
     if (!outstanding.length) interventions.append(node('p', 'muted', 'Aucun élément manquant ou à relire dans les données du brouillon.'));
     for (const fact of outstanding.slice(0, 5)) {
       const item = link(`${fact.station.id} · ${fact.station.title}`, `#stations/${fact.station.id}/review`, 'dashboard-row');
@@ -364,7 +372,7 @@ export function setupAdminShell({ state, selectStation, report, selectLanguage, 
       node('p', 'muted', studio?.publicVersion ? `Version publique ${studio.publicVersion.slice(0, 8)}` : 'Version publique non renseignée'),
       node('p', '', `${changes.edited.length + changes.created.length} station(s) avec propositions dans le brouillon`),
       link('Consulter les versions', '#publication', 'admin-text-link'),
-      link('Créer ou vérifier une sauvegarde', '#backups', 'admin-text-link'), statisticsState, link('Consulter les statistiques', '#statistics', 'admin-text-link'));
+      backupState, link('Créer ou vérifier une sauvegarde', '#backups', 'admin-text-link'), statisticsState, link('Consulter les statistiques', '#statistics', 'admin-text-link'));
     const station = active.find(item => item.id === view.selected) ?? draft.stations.find(item => item.id === view.selected);
     wizard.hidden = !station || !!baseline.get(station.id);
     if (station && !wizard.hidden) {
@@ -374,22 +382,39 @@ export function setupAdminShell({ state, selectStation, report, selectLanguage, 
       const wizardSteps = node('ol', 'wizard-steps');
       for (const [title, tab, done] of steps) {
         const row = node('li');
-        row.append(link(title, stationHref(station.id, tab)), node('small', done ? 'step-done' : 'muted', done ? 'Renseigné' : 'À compléter'));
+        const step = link(title, stationHref(station.id, tab));
+        if (current.station === station.id && current.tab === tab) step.setAttribute('aria-current', 'step');
+        row.append(step, node('small', done ? 'step-done' : 'muted', `${current.station === station.id && current.tab === tab ? 'Étape actuelle · ' : ''}${done ? 'Renseigné' : 'À compléter'}`));
         wizardSteps.append(row);
       }
-      wizardBody.append(wizardSteps, link('Compilation et aperçu privé', '#publication', 'admin-action'), link('Lire le guide A à Z', '#guide', 'admin-text-link'));
+      for (const [title, detail] of [
+        ['Compilation et aperçu privé', studio?.build?.status === 'ready' && studio.build.revision === studio.revision ? 'Candidat issu du brouillon actuel' : 'Compiler le brouillon actuel'],
+        ['Publication', 'Décision explicite après vérification'],
+      ]) {
+        const row = node('li');
+        row.append(link(title, '#publication'), node('small', 'muted', detail));
+        wizardSteps.append(row);
+      }
+      wizardBody.append(wizardSteps, link('Lire le guide A à Z', '#guide', 'admin-text-link'));
     }
     if (station) {
       languageMatrix.replaceChildren(node('h3', '', 'État des sept langues'));
       const table = node('div', 'language-matrix');
       for (const fact of stationFacts(station, baseline.get(station.id)).byLanguage) {
         const row = node('div', 'language-matrix-row');
-        const textState = node('span', '', fact.narration ? 'Narration enregistrée' : fact.translation ? 'Fiche traduite' : baseline.has(station.id) ? 'Catalogue' : 'Texte à renseigner');
+        const textState = node('span', '', fact.narration ? `Narration ${fact.narration.status === 'validated' ? 'validée' : 'à relire'}` : fact.translation ? `Fiche ${fact.translation.status === 'validated' ? 'validée' : 'à relire'}` : baseline.has(station.id) ? 'Catalogue' : 'Texte à renseigner');
         const audioState = node('span', '', fact.audio ? fact.proposal ? 'MP3 proposé' : 'MP3 du catalogue' : 'Audio manquant');
         row.append(node('strong', '', names.of(fact.language)), textState, audioState,
           node('span', '', fact.scriptMismatch ? 'Repères incompatibles' : fact.script ? fact.script.review === 'validated' ? 'Repères validés' : 'Repères à relire' : fact.needsScript ? 'Synchronisation à préparer' : 'Voir le détail du catalogue'),
           link('Traduction', stationHref(station.id, 'translations', { lang: fact.language }), 'admin-text-link'), link('Audio', stationHref(station.id, 'audio', { lang: fact.language }), 'admin-text-link'), link('Repères', stationHref(station.id, 'sync', { lang: fact.language }), 'admin-text-link'));
         table.append(row);
+        const matchingJobs = (jobs ?? []).filter(job => job.station === station.id && job.languages.includes(fact.language));
+        const matching = matchingJobs.find(job => ['queued', 'dispatching', 'running'].includes(job.status)) ?? matchingJobs.find(job => job.resultAvailable);
+        if (matching) {
+          const tab = matching.kind === 'alignment' ? 'sync' : matching.kind === 'translate' ? 'translations' : 'audio';
+          const label = ['queued', 'dispatching', 'running'].includes(matching.status) ? 'Traitement en cours' : 'Résultat disponible';
+          row.firstElementChild.append(node('br'), link(label, stationHref(station.id, tab, { lang: fact.language, job: matching.id }), 'admin-text-link'));
+        }
         const source = fact.narration?.sourceSha256;
         const trackSource = station.studio?.audio?.[fact.language]?.textSha256;
         const fields = station.studio?.translationSources?.[fact.language] ?? {};

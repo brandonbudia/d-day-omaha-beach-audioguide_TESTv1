@@ -531,6 +531,8 @@ $('media-form').addEventListener('submit', async (event) => {
   const submit = event.submitter;
   mediaBusy = true;
   submit.disabled = true;
+  const submitLabel = submit.textContent;
+  submit.textContent = 'Vérification du fichier…';
   submit.classList.add('is-busy');
   submit.setAttribute('aria-busy', 'true');
   try {
@@ -557,7 +559,7 @@ $('media-form').addEventListener('submit', async (event) => {
     $('media-form').reset();
     syncMediaInput();
   } catch (error) { status(error.message, true); }
-  finally { mediaBusy = false; submit.disabled = false; submit.classList.remove('is-busy'); submit.removeAttribute('aria-busy'); }
+  finally { mediaBusy = false; submit.disabled = false; submit.textContent = submitLabel; submit.classList.remove('is-busy'); submit.removeAttribute('aria-busy'); }
 });
 
 async function uploadMedia(file, kind, repair = false) {
@@ -837,19 +839,21 @@ async function refreshVersions(preferred) {
   displayVersions(newCandidate ?? preferred);
 }
 
-async function publicationAction(work) {
+async function publicationAction(work, trigger = document.activeElement?.closest?.('button')) {
   if (publicationBusy || pendingSaves || mediaBusy) return;
   if (hasPendingInputs()) { publishStatus('Enregistrez vos modifications dans le brouillon avant de continuer.', true); return; }
   publicationBusy = true;
   publishStatus('Envoi de la demande…');
-  const action = document.activeElement?.closest?.('button');
+  const action = trigger;
+  const label = action?.textContent;
   action?.classList.add('is-busy');
   action?.setAttribute('aria-busy', 'true');
   $('preview-link').hidden = true;
   renderPublication();
+  if (action) action.textContent = 'Envoi de la demande…';
   try { await work(); }
   catch (error) { publishStatus(error.message, true); }
-  finally { publicationBusy = false; action?.classList.remove('is-busy'); action?.removeAttribute('aria-busy'); renderPublication(); }
+  finally { publicationBusy = false; if (action) action.textContent = label; action?.classList.remove('is-busy'); action?.removeAttribute('aria-busy'); renderPublication(); }
 }
 
 $('version-list').addEventListener('change', () => { $('preview-link').hidden = true; renderPublication(); });
@@ -991,7 +995,7 @@ $('validate-draft').addEventListener('click', () => publicationAction(async () =
   $('publication-report').hidden = !rows.length;
   publishStatus(errors.length ? 'Des corrections sont nécessaires.' : 'Vérifications du brouillon terminées.', errors.length > 0);
 }));
-$('prepare-release').addEventListener('click', () => publicationAction(async () => {
+$('prepare-release').addEventListener('click', (event) => publicationAction(async () => {
   if (studio.canBuild) {
     const result = await api('prepare', 'POST', { revision: studio.revision });
     await refreshVersions();
@@ -1002,7 +1006,7 @@ $('prepare-release').addEventListener('click', () => publicationAction(async () 
   const { id } = await api('prepare', 'POST', { revision: studio.revision });
   await refreshVersions(id);
   publishStatus('L’aperçu est prêt. Ouvrez-le pour vérifier le rendu.');
-}));
+}, event.currentTarget));
 $('preview-release').addEventListener('click', () => publicationAction(async () => {
   const { url } = await api('preview', 'POST', { id: $('version-list').value });
   $('preview-link').href = url;
@@ -1175,7 +1179,7 @@ try {
   $('export').disabled = false;
   adminShell = setupAdminShell({
     state: () => ({ draft, catalog, baseline, studio, selected, conflict, pendingSaves, localChanges,
-      dirty: hasPendingInputs(), lastSaved }), selectStation, report: status,
+      dirty: hasPendingInputs() || languages.navigationDirty(), lastSaved }), selectStation, report: status,
     async selectLanguage(tab, language) {
       if (tab === 'sync') languages.openLanguage(language);
       else if (tab === 'audio' || tab === 'translations') {
@@ -1194,7 +1198,8 @@ try {
       if (museumEditor?.dirty()) {
         adminShell.navigate('#museum'); $('museum-settings').querySelector('form').requestSubmit(); return;
       }
-      if (languages.dirty() || narrationStudio?.dirty()) {
+      if (languages.navigationDirty() || narrationStudio?.dirty()) {
+        adminShell.openStation(selected, narrationStudio?.dirty() ? 'translations' : languages.pendingSection());
         status('Utilisez Enregistrer dans le formulaire de langue, de narration ou de glossaire modifié.', true);
         return;
       }
@@ -1215,6 +1220,7 @@ try {
   syncMediaInput();
   render();
   adminShell.start();
+  if (adminShell.current().page === 'dashboard') void statisticsDashboard?.refresh();
   void adminJobs.refresh();
 } catch (error) {
   $('summary').textContent = 'Atelier indisponible';

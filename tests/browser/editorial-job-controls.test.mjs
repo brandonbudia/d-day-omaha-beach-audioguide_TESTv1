@@ -123,10 +123,10 @@ test('job controls lock immediately, survive station switches and reopen an exac
       const button = document.querySelector('#studio-translate-all');
       button.click();
       button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-      return { disabled: button.disabled, busy: button.getAttribute('aria-busy'),
+      return { disabled: button.disabled, busy: button.getAttribute('aria-busy'), label: button.textContent,
         status: document.querySelector('#studio-job-status').textContent, calls: window.fixture.data.studioPosts };
     });
-    assert.deepEqual(started, { disabled: true, busy: 'true', status: 'Envoi de la demande…', calls: 1 });
+    assert.deepEqual(started, { disabled: true, busy: 'true', label: 'Envoi de la demande…', status: 'Envoi de la demande…', calls: 1 });
     await tab.evaluate(() => { window.fixture.select('24'); window.fixture.select('23'); });
     assert.equal(await tab.evaluate(() => document.querySelector('#studio-translate-all').disabled), true);
     const hiddenStudio = await tab.evaluate(async () => {
@@ -165,10 +165,10 @@ test('job controls lock immediately, survive station switches and reopen an exac
       form.dispatchEvent(new Event('submit', { cancelable: true }));
       form.dispatchEvent(new Event('submit', { cancelable: true }));
       const button = document.querySelector('#acoustic-start');
-      return { disabled: button.disabled, busy: button.getAttribute('aria-busy'),
+      return { disabled: button.disabled, busy: button.getAttribute('aria-busy'), label: button.textContent,
         status: document.querySelector('#acoustic-status').textContent, calls: window.fixture.data.alignmentPosts };
     });
-    assert.deepEqual(aligned, { disabled: true, busy: 'true', status: 'Envoi de la demande…', calls: 1 });
+    assert.deepEqual(aligned, { disabled: true, busy: 'true', label: 'Envoi de la demande…', status: 'Envoi de la demande…', calls: 1 });
     await tab.evaluate(() => { window.fixture.select('24'); window.fixture.select('23'); });
     assert.equal(await tab.evaluate(() => document.querySelector('#acoustic-start').disabled), true);
     const hiddenAlignment = await tab.evaluate(async () => {

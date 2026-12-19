@@ -66,6 +66,7 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
   const cancellations = new Set();
   const startControls = ['studio-translate', 'studio-translate-all', 'studio-synthesize', 'studio-synthesize-batch',
     'studio-preview-voice'].map($);
+  const startLabels = new Map(startControls.map(control => [control, control.textContent]));
 
   function syncJobControls() {
     const station = read()?.station.id;
@@ -74,6 +75,8 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
     for (const control of startControls) {
       control.disabled = Boolean(request || checking || pending(job) || cancellations.has(job?.id));
       const sending = request?.button === control;
+      const label = sending ? 'Envoi de la demande…' : startLabels.get(control);
+      if (control.textContent !== label) control.textContent = label;
       control.classList.toggle('is-busy', sending);
       control.setAttribute('aria-busy', String(sending));
     }
