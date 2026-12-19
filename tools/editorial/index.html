@@ -47,7 +47,21 @@
       <details class="publication" id="statistics-panel" hidden>
         <summary>Statistiques</summary>
         <div class="statistics-body">
-          <p class="muted" id="statistics-coverage"></p>
+          <p id="statistics-coverage" role="status" class="statistics-collection">Vérification de la collecte…</p>
+          <p class="muted" id="statistics-updated">Dernière actualisation : en attente.</p>
+          <p class="muted" id="statistics-explanation"></p>
+          <details class="statistics-group" open>
+            <summary>Activation et conservation des statistiques</summary>
+            <form id="statistics-settings">
+              <label class="save-option"><input name="enabled" type="checkbox" disabled> Collecte active (avec consentement des visiteurs)</label>
+              <p class="muted" id="statistics-consent-lock" hidden>Activation verrouillée : la configuration de confidentialité doit être validée avant de pouvoir activer la collecte.</p>
+              <label>Conservation des données reçues<select name="retentionDays" disabled></select></label>
+              <p class="muted" id="statistics-storage"></p>
+              <p class="muted">Le refus et le retrait du consentement laissent toutes les fonctionnalités de l’audioguide accessibles. Les appareils qui restent hors ligne peuvent conserver des actions encore inconnues du tableau de bord.</p>
+              <button type="submit" disabled>Confirmer les paramètres de collecte</button>
+            </form>
+            <p class="statistics-status" id="statistics-settings-status" role="status" aria-live="polite"></p>
+          </details>
           <form id="statistics-filters">
             <div class="statistics-filters">
               <label>Période
@@ -75,7 +89,7 @@
             </div>
             <div class="transfer">
               <label class="save-option"><input name="compare" type="checkbox"> Comparer avec la période précédente</label>
-              <button class="primary" type="submit">Appliquer les filtres</button>
+              <button class="primary" type="submit">Actualiser les données</button>
             </div>
           </form>
           <p class="statistics-status" id="statistics-status" role="status" aria-live="polite"></p>
@@ -129,18 +143,7 @@
               <button type="submit">Télécharger le CSV</button>
             </form>
           </div>
-          <details class="statistics-group">
-            <summary>Paramètres des statistiques</summary>
-            <form id="statistics-settings">
-              <label class="save-option"><input name="enabled" type="checkbox" disabled> Activer la collecte avec l’accord du visiteur</label>
-              <p class="muted" id="statistics-consent-lock" hidden>La collecte pourra être activée après validation de la configuration de confidentialité.</p>
-              <label>Conservation des données reçues<select name="retentionDays" disabled></select></label>
-              <p class="muted" id="statistics-storage"></p>
-              <p class="muted">Le refus et le retrait du consentement laissent toutes les fonctionnalités de l’audioguide accessibles. Les appareils qui restent hors ligne peuvent conserver des actions encore inconnues du tableau de bord.</p>
-              <button type="submit" disabled>Enregistrer les paramètres</button>
-            </form>
-            <p class="statistics-status" id="statistics-settings-status" role="status" aria-live="polite"></p>
-          </details>
+
         </div>
       </details>
       <details class="publication" id="publication" hidden>

@@ -88,19 +88,21 @@ test('the statistics dashboard renders its four network columns, filters and exp
           value ? { method, body: JSON.stringify(value) } : undefined)).json(),
       });
     });
-    await tab.click('#statistics-panel > summary');
+    await tab.click('.admin-nav [data-page="statistics"]');
     await tab.waitFor(() => document.querySelectorAll('#statistics-overview tbody tr').length === 8);
     assert.deepEqual(await tab.evaluate(() => Array.from(document.querySelectorAll('#statistics-overview thead th'), (element) => element.innerText)),
       ['Indicateur', 'En ligne', 'Hors connexion', 'Indéterminé', 'Total']);
     assert(await tab.evaluate(() => document.getElementById('statistics-coverage').textContent.includes('Collecte désactivée')));
+    assert(await tab.evaluate(() => document.getElementById('statistics-updated').textContent.includes('Dernière actualisation réussie')));
+    assert(await tab.evaluate(() => document.getElementById('statistics-explanation').textContent.includes('après reconnexion')));
     await capture(tab, 'statistiques-ordinateur.png');
 
-    await tab.click('#statistics-panel details > summary', 'Paramètres des statistiques');
+    assert(await tab.evaluate(() => document.querySelector('#statistics-settings').closest('details').open));
     assert.equal(await tab.evaluate(() => document.querySelector('#statistics-settings [name=enabled]').disabled), true);
     await tab.evaluate(() => { document.querySelector('#statistics-settings [name=retentionDays]').value = '30'; });
     await tab.click('#statistics-settings button');
     await tab.waitFor(() => document.getElementById('statistics-settings-status').textContent.includes('enregistrés'));
-    await tab.click('#statistics-panel details > summary', 'Paramètres des statistiques');
+    await tab.click('#statistics-panel details > summary', 'Activation et conservation des statistiques');
 
     await tab.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 1710, deviceScaleFactor: 1, mobile: true });
     assert(await tab.evaluate(() => document.documentElement.scrollWidth <= 390 &&

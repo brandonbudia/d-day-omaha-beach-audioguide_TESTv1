@@ -111,6 +111,11 @@ input[type="file"] { display: block; width: 100%; margin-block: .4rem; }
 .statistics-body select { text-overflow: ellipsis; }
 .statistics-status { min-block-size: 1.25em; color: var(--teal); font-weight: 650; }
 .statistics-status[data-error] { color: #8b331d; }
+.statistics-collection { padding: .8rem 1rem; border: 1px solid var(--line); border-radius: 8px; font-weight: 700; }
+.statistics-collection[data-enabled="true"] { background: #e6f4ea; color: #205a37; }
+.statistics-collection[data-enabled="false"] { background: #fff3dc; color: #754a14; }
+#statistics-settings button[type="submit"] { background: var(--teal); color: white; }
+#statistics-settings button[type="submit"]:disabled { opacity: .6; }
 #statistics-content { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.2rem; min-inline-size: 0; }
 #statistics-content > * { min-inline-size: 0; }
 .statistics-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr)); gap: .6rem; margin-block: .7rem; }

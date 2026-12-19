@@ -220,6 +220,13 @@ export function setupStatisticsDashboard({ panel, api, stations = [] }) {
   let view;
   let reporting = false;
   let writing = false;
+  let confirmedSettings;
+
+  function updateSettingsButton() {
+    settingsButton.textContent = confirmedSettings && settings.enabled.checked !== confirmedSettings.enabled
+      ? settings.enabled.checked ? 'Activer la collecte' : 'Désactiver la collecte'
+      : 'Enregistrer la conservation et les paramètres';
+  }
 
   function setStations(items) {
     stationsById = new Map(items.map(({ id, title }) => [id, title]));
@@ -244,11 +251,13 @@ export function setupStatisticsDashboard({ panel, api, stations = [] }) {
   }
 
   function setSettings(value) {
+    confirmedSettings = value;
     settings.enabled.checked = value.enabled;
     settings.retentionDays.value = String(value.retentionDays);
     settings.enabled.disabled = !value.enabled && value.canEnable === false;
     find('#statistics-consent-lock').hidden = !settings.enabled.disabled;
     settings.retentionDays.disabled = settingsButton.disabled = false;
+    updateSettingsButton();
   }
 
   function dateFields() {
@@ -393,7 +402,15 @@ export function setupStatisticsDashboard({ panel, api, stations = [] }) {
     const { range, filter, compare } = view;
     const { firstDay, lastDay, storageRows, dailyLimit, todayReceived, rollupCapacity, retainedReceipts, receiptCapacity } = report.coverage;
     const coverage = firstDay && lastDay ? `Actions reçues du ${dateLabel(firstDay)} au ${dateLabel(lastDay)}.` : 'Aucune action reçue à ce jour.';
-    find('#statistics-coverage').textContent = `Collecte ${report.settings.enabled ? 'activée' : 'désactivée'}. ${coverage}`;
+    const collection = find('#statistics-coverage');
+    collection.textContent = `Collecte ${report.settings.enabled ? 'activée' : 'désactivée'}. ${coverage}`;
+    collection.dataset.enabled = String(report.settings.enabled);
+    find('#statistics-explanation').textContent = [
+      !report.settings.enabled ? 'La collecte est désactivée : aucune nouvelle action ne peut être reçue.' :
+        'Les actions sont comptabilisées après consentement et réception par le serveur.',
+      !report.timeline.length ? 'Les compteurs sont à zéro pour la sélection actuelle : aucune action reçue ne correspond à ces filtres.' : '',
+      'Les écoutes hors connexion sont comptabilisées à la date de l’écoute lorsque l’appareil transmet les événements après reconnexion.',
+    ].filter(Boolean).join(' ');
     find('#statistics-storage').textContent = [
       `Stockage · ${formattedNumber.format(storageRows)} groupes conservés sur ${formattedNumber.format(rollupCapacity)} autorisés`,
       `${formattedNumber.format(retainedReceipts)} confirmations techniques sur ${formattedNumber.format(receiptCapacity)}`,
@@ -436,10 +453,13 @@ export function setupStatisticsDashboard({ panel, api, stations = [] }) {
       view = { range, filter, compare, ...report };
       setSettings(report.settings);
       ready(report, comparison, comparisonUnavailable);
+      find('#statistics-updated').textContent = `Dernière actualisation réussie : ${new Date().toLocaleString('fr-FR')}`;
       message(status, report.timeline.length ? `Période affichée · du ${dateLabel(range.start)} au ${dateLabel(range.end)}.`
         : `Aucune donnée reçue du ${dateLabel(range.start)} au ${dateLabel(range.end)} pour cette sélection.`);
     } catch (error) {
       message(status, error.message || 'Statistiques temporairement indisponibles.', true);
+      if (!view) find('#statistics-coverage').textContent = 'État de la collecte non vérifié.';
+      else find('#statistics-coverage').textContent = `Dernier état connu : collecte ${confirmedSettings.enabled ? 'activée' : 'désactivée'}. Actualisation indisponible.`;
     } finally {
       reporting = false;
       reportButton.disabled = false;
@@ -448,6 +468,7 @@ export function setupStatisticsDashboard({ panel, api, stations = [] }) {
   }
 
   filterForm.addEventListener('submit', (event) => { event.preventDefault(); void refresh(); });
+  settings.enabled.addEventListener('change', updateSettingsButton);
   filters.period.addEventListener('change', dateFields);
   chartMetric.addEventListener('change', drawChart);
   ranking.addEventListener('change', drawStations);
