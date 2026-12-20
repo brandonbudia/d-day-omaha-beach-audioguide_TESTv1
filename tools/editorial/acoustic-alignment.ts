@@ -63,7 +63,7 @@ export function speechForAlignment(reference: string[], narration: string, speec
 
 type Comparison = ReturnType<typeof compareAlignment>;
 
-function projectSpeech(comparison: Comparison, reference: string[], passages: SpeechPassage[]): Comparison {
+function projectSpeech(comparison: Comparison, direct: Comparison, reference: string[], passages: SpeechPassage[]): Comparison {
   const units = reference.flatMap((display, phraseIndex) => {
     const { spoken, edits } = passages[phraseIndex];
     const visibleTokens = tokenizeTranscript(display);
@@ -99,14 +99,37 @@ function projectSpeech(comparison: Comparison, reference: string[], passages: Sp
         timing: { startSeconds: first.timing.startSeconds, endSeconds: last.timing.endSeconds }, status: 'timed' as const };
     });
   });
+  // Recognizers sometimes write a spoken date as digits. An exact, uniquely
+  // observed displayed token can also carry its original acoustic interval,
+  // provided it does not overlap another independently projected interval.
+  const recovered = new Set<number>();
+  for (let index = 0; index < units.length; index++) {
+    if (units[index].timing) continue;
+    const observed = direct.units[index];
+    if (!observed?.timing || observed.observedIndex === null) continue;
+    const previous = units.slice(0, index).findLast(unit => unit.timing)?.timing;
+    const next = units.slice(index + 1).find(unit => unit.timing)?.timing;
+    if (previous && observed.timing.startSeconds < previous.endSeconds ||
+        next && observed.timing.endSeconds > next.startSeconds) continue;
+    units[index] = { ...units[index], observedIndex: observed.observedIndex, timing: observed.timing, status: 'timed' };
+    recovered.add(observed.observedIndex);
+  }
+  const segments = comparison.segments.map(segment => ({ ...segment, text: reference[segment.phraseIndex] }));
+  for (const segment of direct.segments) {
+    if (segments.some(item => item.phraseIndex === segment.phraseIndex ||
+        (item.phraseIndex < segment.phraseIndex ? item.endSeconds > segment.startSeconds : item.startSeconds < segment.endSeconds))) continue;
+    segments.push(segment);
+  }
+  segments.sort((a, b) => a.phraseIndex - b.phraseIndex);
+  const insertions = comparison.insertions.filter(item => !recovered.has(item.index));
   const timed = units.filter(unit => unit.timing).length;
   return { ...comparison, reference, units,
-    segments: comparison.segments.map(segment => ({ ...segment, text: reference[segment.phraseIndex] })),
+    segments, insertions,
     wordTimings: comparison.language === 'fr' || comparison.language === 'en'
       ? units.flatMap(({ text, phraseIndex, tokenIndex, timing }) => timing ? [{ text, phraseIndex, tokenIndex, ...timing }] : []) : [],
     warnings: [...comparison.warnings, 'Les nombres et prononciations transformés ne reçoivent que les bornes acoustiques confirmées. Les correspondances ambiguës restent sans repère.'],
     metrics: { ...comparison.metrics, referenceUnits: units.length, timed, unaligned: units.length - timed,
-      omissions: 0, ambiguous: units.length - timed, coverage: units.length ? timed / units.length : null },
+      omissions: 0, ambiguous: units.length - timed, insertions: insertions.length, coverage: units.length ? timed / units.length : null },
   };
 }
 
@@ -124,11 +147,13 @@ export function reviewAcousticEvidence(request: AcousticRequest, value: {
     // The engine supplies one interval. Splitting it would invent boundaries.
     return tokens.map(([text]) => ({ text, uncertain: true }));
   });
-  const comparison = compareAlignment({ language: request.language, reference: request.speechPassages?.map(passage => passage.spoken) ?? request.reference,
+  const input = { language: request.language, reference: request.reference,
     audio: { sha256: request.audioSha256, durationSeconds: value.durationSeconds },
-    observations: { ...value.observations, items } }, { derivePhraseBounds: true });
+    observations: { ...value.observations, items } };
+  const comparison = compareAlignment(input, { derivePhraseBounds: true });
   if (request.speechReview && !request.speechPassages) comparison.warnings.push('Le texte prononcé diffère du texte de référence. Vérifiez manuellement les transformations sans repères confirmés.');
+  const projected = request.speechPassages && compareAlignment({ ...input, reference: request.speechPassages.map(passage => passage.spoken) }, { derivePhraseBounds: true });
   return { referenceSha256: request.referenceSha256,
-    comparison: request.speechPassages ? projectSpeech(comparison, request.reference, request.speechPassages) : comparison,
+    comparison: projected && request.speechPassages ? projectSpeech(projected, comparison, request.reference, request.speechPassages) : comparison,
     resources: value.metrics };
 }

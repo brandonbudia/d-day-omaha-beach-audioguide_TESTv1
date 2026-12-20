@@ -65,6 +65,17 @@ test('speech correspondence is exact, with no fabricated timings for groups of d
       engine: { id: 'fixture', version: '1' }, items: observations.filter(item => item.text !== 'neuf') } });
   assert.equal(changed.comparison.wordTimings.some(item => item.text === '1944'), false);
   assert.equal(changed.comparison.segments.length, 0);
+  const numeric = reviewAcousticEvidence({ ...reference, stationId: '01', language: 'fr', audioSha256: checksum, bytes: 42, speechPassages },
+    { durationSeconds: 8, metrics: { seconds: 1 }, observations: { mode: 'words', audioSha256: checksum, language: 'fr',
+      engine: { id: 'fixture', version: '1' }, items: [
+        { text: 'En', timing: { startSeconds: 0, endSeconds: 0.5 } },
+        { text: '1944', timing: { startSeconds: 1, endSeconds: 4.5 } },
+        { text: 'Omaha', timing: { startSeconds: 5, endSeconds: 5.5 } },
+        { text: 'Beach', timing: { startSeconds: 6, endSeconds: 6.5 } },
+      ] } });
+  assert.deepEqual(numeric.comparison.wordTimings.find(item => item.text === '1944'),
+    { text: '1944', phraseIndex: 0, tokenIndex: 1, startSeconds: 1, endSeconds: 4.5 });
+  assert.equal(numeric.comparison.segments[0].text, display);
 });
 
 test('translation proposals retain glossary identity and only display recognized review warnings', () => {
