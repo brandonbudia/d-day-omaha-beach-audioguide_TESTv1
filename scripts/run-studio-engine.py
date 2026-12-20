@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.request
 import wave
 
@@ -31,6 +32,12 @@ TRANSLATION_ASSETS = (
     "config.json", "generation_config.json", "tokenizer_config.json", "special_tokens_map.json",
     "sentencepiece.bpe.model", "vocab.json", "model.safetensors",
 )
+MARIAN_EN_MODEL = "Helsinki-NLP/opus-mt-fr-en"
+MARIAN_EN_REVISION = "c4aed37b318c763fd177aa449b44e3b783cc6c02"
+MARIAN_EN_ASSETS = (
+    "config.json", "generation_config.json", "tokenizer_config.json", "vocab.json",
+    "source.spm", "target.spm", "model.safetensors",
+)
 VOICE_MODEL = "supertone-oss-archive/supertonic-3"
 VOICE_REVISION = "aafc6e32416a594460b32413efc49d7fe4ce6d46"
 VOICE_ASSETS = (
@@ -45,6 +52,10 @@ VOICE_HELPER_URL = (
 VOICE_HELPER_SHA256 = "b14b1da8a018aa4db6ca8cbb927c32590bfc889b49116ea344c56e8351d94279"
 CPU_THREADS = 4
 NUMBERS = re.compile(r"\d+(?:[.,]\d+)?")
+
+normalization_spec = importlib.util.spec_from_file_location("studio_pronunciation", Path(__file__).with_name("studio_pronunciation.py"))
+normalization = importlib.util.module_from_spec(normalization_spec)
+normalization_spec.loader.exec_module(normalization)
 
 
 class JobError(ValueError):
@@ -103,18 +114,61 @@ def translate_text(text, language, infer):
         if "\n" in passage:
             translated.append(passage)
             continue
-        chunks = [infer(piece, language).strip() for piece in text_chunks(passage, 380)]
+        chunks = [correct_agreement(piece, infer(piece, language).strip(), language)
+                  for piece in text_chunks(passage, 380)]
         if not chunks or any(not item for item in chunks):
             raise JobError("empty-result")
         translated.append(" ".join(chunks))
     return "".join(translated)
 
 
+def correct_agreement(source, text, language):
+    # Narrow corrections for demonstrated mistakes in visitor-facing narration.
+    # German cases require sentence context; Dutch neuter nouns have no case
+    # distinction here. Avoid broad substitutions of articles or adjectives.
+    has_beach = bool(re.search(r"\b(?:la|cette) plage\b", source, re.IGNORECASE))
+    has_visit = bool(re.search(r"\b(?:une|excellente|bonne) visite\b", source, re.IGNORECASE))
+    if language == "de":
+        if has_beach:
+            text = re.sub(r"\bdiese Strand(?=\s+(?:ist|war|wurde|wird)\b)", "dieser Strand", text)
+            text = re.sub(r"\b(ist|war|wurde|wird) diese Strand(?![-\w])", r"\1 dieser Strand", text)
+            text = re.sub(r"\bDiese Strand(?=\s+(?:ist|war|wurde|wird)\b)", "Dieser Strand", text)
+        if has_visit:
+            text = re.sub(r"\b(wünschen\s+(?:Ihnen|dir|euch)\s+)eine tolle Besuch(?![-\w])", r"\1einen tollen Besuch", text)
+    elif language == "nl":
+        if has_beach:
+            text = re.sub(r"\bdeze strand(?![-\w])", "dit strand", text)
+            text = re.sub(r"\bDeze strand(?![-\w])", "Dit strand", text)
+        if has_visit:
+            text = re.sub(r"\been uitstekende bezoek(?![-\w])", "een uitstekend bezoek", text)
+            text = re.sub(r"\bEen uitstekende bezoek(?![-\w])", "Een uitstekend bezoek", text)
+        if re.search(r"\bvous entoure\b", source, re.IGNORECASE):
+            text = re.sub(r"\bom je heen\b", "om u heen", text)
+    elif language == "it":
+        # Keep the plural address used by the museum greeting for the verified
+        # visitor instructions; these forms must correspond to the French source.
+        if re.search(r"\bPrenez\b", source):
+            text = re.sub(r"(?m)(^|(?<=[.!?])\s+)Prendi\b", r"\1Prendete", text)
+        if re.search(r"\bvous entoure\b", source, re.IGNORECASE):
+            text = re.sub(r"\bti circonda\b", "vi circonda", text)
+    elif language == "pl":
+        # In a remembrance narrative, transmettre conveys passing on memory,
+        # not radio/television transmission. Keep the specific source meaning.
+        if re.search(r"\blieu de mémoire et de transmission pour les générations futures\b", source, re.IGNORECASE):
+            text = re.sub(r"\bmiejscem pamięci i transmisji dla przyszłych pokoleń\b",
+                          "miejscem pamięci i jej przekazywania przyszłym pokoleniom", text)
+    return text
+
+
 def translate_field(text, glossary, language, infer):
     if not any(char.isalpha() for char in text):
         return text.strip()
     translated = translate_text(text, language, infer)
-    replacements = glossary_replacements(glossary, language, pronunciation=False)
+    # Preferred vocabulary may require an inflected form. Preserve the engine's
+    # full sentence and flag unrecognized forms for review instead of substituting
+    # vocabulary inside a sentence or translating the surrounding fragments.
+    protection = [entry for entry in glossary if entry["preserve"] and not entry.get("translations", {}).get(language)]
+    replacements = glossary_replacements(protection, language, pronunciation=False)
     if not replacements:
         return translated
 
@@ -124,13 +178,13 @@ def translate_field(text, glossary, language, infer):
         required[source] = replacements[source.lower()] or source
     for source, target in required.items():
         translated = term_pattern([source]).sub(lambda _: target, translated)
-    if all(target in translated for target in required.values()):
+    if all(term_pattern([target]).search(translated) for target in required.values()):
         return translated
 
     # Keep full-sentence context whenever the engine already preserves the glossary.
     # A missing term can be protected by translating only the text around it.
     output = []
-    for part, frozen in protected_spans(text, glossary, language):
+    for part, frozen in protected_spans(text, protection, language):
         if not frozen and any(char.isalpha() for char in part):
             left = re.match(r"[\s,.:;!?…]*", part).group()
             remaining = part[len(left):]
@@ -141,6 +195,106 @@ def translate_field(text, glossary, language, infer):
             output.append(" ")
         output.append(part)
     return "".join(output).strip()
+
+
+def matching_terms(text, terms):
+    return list(term_pattern(terms).finditer(text)) if terms else []
+
+
+def glossary_mismatches(source, target, glossary, language):
+    entries = {entry["term"].lower(): entry for entry in glossary}
+    occurrences = Counter(match.group().lower() for match in matching_terms(source, entries))
+    for term, count in occurrences.items():
+        entry = entries[term]
+        preferred = entry.get("translations", {}).get(language)
+        variants = entry.get("variants", {}).get(language, [])
+        if entry["preserve"] and not preferred:
+            allowed = [entry["term"]]
+        else:
+            allowed = ([preferred] if preferred else []) + variants
+        if allowed and len(matching_terms(target, allowed)) < count:
+            yield entry
+
+
+LANGUAGE_MARKERS = {
+    "fr": "vous nous cette ces dans avec pour sont leur leurs aujourd'hui quelques souhaitez devenu depuis histoire bienvenue veuillez plage",
+    "en": "the this those these with from were your our became through today should welcome wish soldiers",
+    "de": "der die das den dem dieser diesem einen einer wurde durch heute ihnen ihre sind dass wünschen",
+    "it": "della delle degli questo questa queste oggi nella nello concludere luogo vostro vostra sono prendete",
+    "pl": "się dla oraz jest tego tej tych przez dziś który która które zostało stało proszę Państwa",
+    "nl": "het een deze dit dat van naar voor vandaag werd zijn wordt hier neem jullie wensen",
+    "es": "una unos unas este esta estas hoy lugar desde fueron vuestra nuestro nosotros tome convertido deseamos",
+}
+LANGUAGE_MARKERS = {language: set(words.casefold().split()) for language, words in LANGUAGE_MARKERS.items()}
+PROPER_NAMES = re.compile(
+    r"\b(?:Omaha Beach|[A-ZÀ-ÖØ-Þ][^\W\d_]*(?:-[^\W\d_]+)+|[A-Z]{2,8})\b"
+    r"|\b(?:capitaine|général|lieutenant|colonel|commandant|soldat|sergent|major|amiral|président|docteur|monsieur|madame)"
+    r"\s+([A-ZÀ-ÖØ-Þ][^\W\d_]+(?:\s+[A-ZÀ-ÖØ-Þ][^\W\d_]+){0,2})"
+)
+
+
+def normalized_words(text):
+    return re.findall(r"[^\W\d_]+(?:['’][^\W\d_]+)?", text.casefold())
+
+
+def normalized_numbers(text):
+    return Counter(number.replace(",", ".") for number in NUMBERS.findall(text))
+
+
+def translation_warnings(source, target, glossary, language):
+    warnings = set()
+    if normalized_numbers(source) != normalized_numbers(target):
+        warnings.add("numbers-review")
+    def paragraph_breaks(text):
+        return [break_.count("\n") for break_ in re.findall(r"\n(?:[ \t\r]*\n)*", text.strip())]
+
+    if paragraph_breaks(source) != paragraph_breaks(target):
+        warnings.add("paragraphs-review")
+    if any(glossary_mismatches(source, target, glossary, language)):
+        warnings.add("glossary-review")
+    for match in PROPER_NAMES.finditer(source):
+        name = match.group(1) or match.group()
+        # A reviewed glossary may explicitly translate an acronym or name.
+        named_entries = [entry for entry in glossary if entry["term"].casefold() == name.casefold()]
+        if not named_entries and not term_pattern([name]).search(target):
+            warnings.add("proper-names-review")
+
+    source_words = normalized_words(source)
+    target_words = normalized_words(target)
+    if len(source_words) >= 10 and (len(target_words) < len(source_words) * 0.5 or
+                                   len(target_words) > len(source_words) * 2.3):
+        warnings.add("length-review")
+
+    target_phrase = " " + " ".join(target_words) + " "
+    for passage in re.split(r"(?<=[.!?…])\s+|\n+", source):
+        words = normalized_words(passage)
+        substantial = len(words) >= 5 or (len(words) >= 3 and bool(set(words) & LANGUAGE_MARKERS["fr"]))
+        if substantial and " " + " ".join(words) + " " in target_phrase:
+            warnings.add("source-copy-review")
+            break
+
+    # Conservative heuristic only: sufficiently distinctive vocabulary from a
+    # competing language warrants human review, never automatic replacement.
+    if len(target_words) >= 8:
+        vocabulary = set(target_words)
+        scores = {key: len(vocabulary & markers) for key, markers in LANGUAGE_MARKERS.items()}
+        if any(score >= 4 and score >= scores[language] + 3 for key, score in scores.items() if key != language):
+            warnings.add("language-review")
+
+    def repeated_phrases(words):
+        return Counter(tuple(words[index:index + 4]) for index in range(len(words) - 3))
+
+    source_phrases = repeated_phrases(source_words)
+    if any(count >= 3 and count > source_phrases[phrase]
+           for phrase, count in repeated_phrases(target_words).items()):
+        warnings.add("repetition-review")
+    def sentences(text):
+        return Counter(tuple(words) for part in re.split(r"(?<=[.!?…])\s+|\n+", text)
+                       if len(words := normalized_words(part)) >= 5)
+
+    if max(sentences(target).values(), default=0) > max(1, max(sentences(source).values(), default=0)):
+        warnings.add("repetition-review")
+    return warnings
 
 
 def validate_request(raw, operation):
@@ -154,7 +308,7 @@ def validate_request(raw, operation):
         raise JobError("invalid-input")
     seen = set()
     for item in glossary:
-        if (not isinstance(item, dict) or set(item) - {"term", "preserve", "translations", "pronunciations"} or
+        if (not isinstance(item, dict) or set(item) - {"term", "preserve", "translations", "pronunciations", "variants"} or
                 not check_text(item.get("term"), 120) or not isinstance(item.get("preserve"), bool) or
                 item["term"].lower() in seen):
             raise JobError("invalid-input")
@@ -165,6 +319,14 @@ def validate_request(raw, operation):
                 language not in LANGUAGES or not check_text(value, 200) for language, value in choices.items()
             ):
                 raise JobError("invalid-input")
+        variants = item.get("variants", {})
+        if not isinstance(variants, dict) or any(
+            language not in LANGUAGES or not isinstance(values, list) or len(values) > 5 or
+            any(not check_text(value, 100) for value in values) or
+            len({value.strip().lower() for value in values}) != len(values)
+            for language, values in variants.items()
+        ):
+            raise JobError("invalid-input")
     seen.clear()
     for entry in entries:
         if not isinstance(entry, dict):
@@ -188,12 +350,25 @@ def validate_request(raw, operation):
             speed = entry.get("speed")
             pause = entry.get("pauseMs", 180)
             gain = entry.get("gainDb", 0)
-            if (set(entry) - {"language", "text", "voice", "speed", "pauseMs", "gainDb"} or
+            if (set(entry) - {"language", "text", "voice", "speed", "pauseMs", "gainDb", "pronunciations"} or
                     not check_text(entry.get("text"), limit) or entry.get("voice") not in VOICES or
                     type(speed) not in (int, float) or not 0.8 <= speed <= 1.3 or
                     type(pause) not in (int, float) or not 80 <= pause <= 600 or
                     type(gain) not in (int, float) or not -4 <= gain <= 4):
                 raise JobError("invalid-input")
+            pronunciations = entry.get("pronunciations", [])
+            if not isinstance(pronunciations, list) or len(pronunciations) > 60:
+                raise JobError("invalid-input")
+            terms = set()
+            for item in pronunciations:
+                if (not isinstance(item, dict) or set(item) != {"term", "spoken"} or
+                        not check_text(item["term"], 120) or not check_text(item["spoken"], 160) or
+                        any("\n" in item[field] or "\r" in item[field] for field in ("term", "spoken"))):
+                    raise JobError("invalid-input")
+                term = unicodedata.normalize("NFC", item["term"]).casefold()
+                if term in terms:
+                    raise JobError("invalid-input")
+                terms.add(term)
     return entries, glossary
 
 
@@ -201,12 +376,17 @@ def check_text(value, limit):
     return isinstance(value, str) and len(value) <= limit and bool(value.strip()) and "\x00" not in value
 
 
-def prepare_models(operation, models):
+def prepare_models(operation, models, languages=None):
     from huggingface_hub import snapshot_download
 
     if operation == "translate":
-        snapshot_download(TRANSLATION_MODEL, revision=TRANSLATION_REVISION, local_dir=models / "m2m100",
-                          allow_patterns=list(TRANSLATION_ASSETS))
+        selected = set(languages or LANGUAGES[1:])
+        if "en" in selected:
+            snapshot_download(MARIAN_EN_MODEL, revision=MARIAN_EN_REVISION, local_dir=models / "marian-en",
+                              allow_patterns=list(MARIAN_EN_ASSETS))
+        if selected - {"en"}:
+            snapshot_download(TRANSLATION_MODEL, revision=TRANSLATION_REVISION, local_dir=models / "m2m100",
+                              allow_patterns=list(TRANSLATION_ASSETS))
         return
     directory = models / "supertonic"
     snapshot_download(VOICE_MODEL, revision=VOICE_REVISION, local_dir=directory, allow_patterns=list(VOICE_ASSETS))
@@ -225,21 +405,35 @@ def prepare_models(operation, models):
 
 def translation_engine(models):
     import torch
-    from transformers import M2M100ForConditionalGeneration, M2M100Tokenizer
+    from transformers import M2M100ForConditionalGeneration, M2M100Tokenizer, MarianMTModel, MarianTokenizer
 
     torch.set_num_threads(CPU_THREADS)
-    directory = models / "m2m100"
-    tokenizer = M2M100Tokenizer.from_pretrained(directory, src_lang="fr", local_files_only=True)
-    model = M2M100ForConditionalGeneration.from_pretrained(directory, use_safetensors=True,
-                                                          local_files_only=True).eval()
-    if any(tensor.is_meta for tensor in (*model.parameters(), *model.buffers())):
-        raise JobError("model-not-materialized")
+    engines = {}
+
+    def load_engine(language):
+        key = "marian-en" if language == "en" else "m2m100"
+        if key in engines:
+            return engines[key]
+        directory = models / key
+        if key == "marian-en":
+            tokenizer = MarianTokenizer.from_pretrained(directory, local_files_only=True)
+            model = MarianMTModel.from_pretrained(directory, use_safetensors=True, local_files_only=True).eval()
+        else:
+            tokenizer = M2M100Tokenizer.from_pretrained(directory, src_lang="fr", local_files_only=True)
+            model = M2M100ForConditionalGeneration.from_pretrained(directory, use_safetensors=True,
+                                                                  local_files_only=True).eval()
+        if any(tensor.is_meta for tensor in (*model.parameters(), *model.buffers())):
+            raise JobError("model-not-materialized")
+        engines[key] = (tokenizer, model)
+        return engines[key]
 
     def infer(text, language):
+        tokenizer, model = load_engine(language)
+        generation = {"max_new_tokens": 256, "num_beams": 3, "do_sample": False}
+        if language != "en":
+            generation["forced_bos_token_id"] = tokenizer.get_lang_id(language)
         with torch.inference_mode():
-            tokens = model.generate(**tokenizer(text, return_tensors="pt"),
-                                    forced_bos_token_id=tokenizer.get_lang_id(language),
-                                    max_new_tokens=256, num_beams=3, do_sample=False)
+            tokens = model.generate(**tokenizer(text, return_tensors="pt"), **generation)
         return tokenizer.batch_decode(tokens, skip_special_tokens=True)[0]
 
     return infer
@@ -295,8 +489,9 @@ def render_audio(entry, glossary, operation, output, infer, rate, ffmpeg):
     import numpy as np
 
     language = entry["language"]
-    spoken = "".join(part for part, _ in protected_spans(entry["text"], glossary, language, pronunciation=True))
-    if not check_text(spoken, 2 * FIELD_LIMITS["narration"]):
+    speech = normalization.normalize_speech(entry["text"], language, glossary, entry.get("pronunciations", []))
+    spoken = speech["spokenText"]
+    if not check_text(spoken, 2 * FIELD_LIMITS["narration"]) or any(len(word) > 260 for word in re.findall(r"\S+", spoken)):
         raise JobError("invalid-input")
     limit = MAX_PREVIEW_SECONDS if operation == "preview" else MAX_TRACK_SECONDS
     final = output.parent / f"studio-{language}.mp3"
@@ -332,7 +527,8 @@ def render_audio(entry, glossary, operation, output, infer, rate, ffmpeg):
         subprocess.run([*stream_options, "-xerror", "-i", str(encoded), "-f", "null", "-"], **options)
         with final.open("xb") as target:
             target.write(encoded.read_bytes())
-    return {"file": final.name, "durationSeconds": round(seconds, 3)}
+    return {"file": final.name, "durationSeconds": round(seconds, 3),
+            **{key: speech[key] for key in ("spokenText", "mapping", "warnings") if key in speech}}
 
 
 def process_entries(operation, entries, glossary, models, output, ffmpeg, deadline):
@@ -358,9 +554,11 @@ def process_entries(operation, entries, glossary, models, output, ffmpeg, deadli
                        bool(text.strip()) != bool(entry["fields"][field].strip()) for field, text in fields.items()):
                     raise JobError("invalid-output")
                 result["fields"] = fields
-                if any(Counter(NUMBERS.findall(entry["fields"][field])) != Counter(NUMBERS.findall(text))
-                       for field, text in fields.items()):
-                    result["warnings"] = ["numbers-review"]
+                warnings = set()
+                for field, text in fields.items():
+                    warnings.update(translation_warnings(entry["fields"][field], text, glossary, language))
+                if warnings:
+                    result["warnings"] = sorted(warnings)
             else:
                 result.update(render_audio(entry, glossary, operation, output, bounded_infer, rate, ffmpeg))
         except JobError as error:
@@ -382,6 +580,7 @@ def run():
     parser.add_argument("--prepare", action="store_true")
     parser.add_argument("--operation", required=True, choices=["translate", "synthesize", "preview"])
     parser.add_argument("--models", required=True, type=Path)
+    parser.add_argument("--languages", help="comma-separated target languages for translation preparation")
     parser.add_argument("--input", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--ffmpeg", default="ffmpeg")
@@ -395,9 +594,14 @@ def run():
     if args.prepare:
         if args.input or args.output:
             raise JobError("invalid-input")
-        prepare_models(args.operation, args.models)
+        languages = args.languages.split(",") if args.languages is not None else None
+        if languages is not None and (args.operation != "translate" or
+                                      len(set(languages)) != len(languages) or
+                                      set(languages) - set(LANGUAGES[1:])):
+            raise JobError("invalid-input")
+        prepare_models(args.operation, args.models, languages)
         return
-    if (not args.input or not args.output or args.output.exists() or args.input.stat().st_size > 512 * 1024
+    if (args.languages is not None or not args.input or not args.output or args.output.exists() or args.input.stat().st_size > 512 * 1024
             or not 1 <= args.budget_seconds <= 300):
         raise JobError("invalid-input")
     os.environ["HF_HUB_OFFLINE"] = "1"

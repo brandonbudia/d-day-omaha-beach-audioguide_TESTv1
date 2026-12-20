@@ -111,6 +111,9 @@ type StudioEngineEntry = {
   file?: string;
   durationSeconds?: number;
   error?: string;
+  warnings?: string[];
+  spokenText?: string;
+  mapping?: unknown[];
 };
 const engineLanguages = new Set(['fr', 'en', 'de', 'it', 'es', 'nl', 'pl']);
 const studioErrors = new Set(['engine-failed', 'glossary-mismatch', 'empty-result', 'invalid-output', 'budget-exceeded']);
@@ -154,7 +157,9 @@ async function runStudio(plan: StudioPlan, workspace: string) {
   }
   const requirements = join(root, operation === 'translate' ? 'studio-translation-requirements.txt' : 'studio-voice-requirements.txt');
   setup(python, [...install, '-r', requirements, '--index-url', 'https://pypi.org/simple'], 120_000);
-  setup(python, [script, '--prepare', '--operation', operation, '--models', models], 390_000);
+  if (operation !== 'translate') setup(python, [...install, '--no-deps', 'num2words==0.5.14', '--index-url', 'https://pypi.org/simple'], 120_000);
+  setup(python, [script, '--prepare', '--operation', operation, '--models', models,
+    ...(operation === 'translate' ? ['--languages', entries.map(({ language }) => language).join(',')] : [])], 390_000);
 
   phase = 'studio-inference';
   const input = join(workspace, 'request.json');
@@ -162,7 +167,7 @@ async function runStudio(plan: StudioPlan, workspace: string) {
   const engineEntries = entries.map((entry) => 'fields' in entry
     ? { language: entry.language, fields: entry.fields }
     : { language: entry.language, text: entry.text, voice: entry.voice, speed: entry.speed,
-      pauseMs: entry.pauseMs, gainDb: entry.gainDb });
+      pauseMs: entry.pauseMs, gainDb: entry.gainDb, pronunciations: entry.pronunciations });
   await writeFile(input, JSON.stringify({ entries: engineEntries, glossary: plan.glossary }), { flag: 'wx', mode: 0o600 });
   const seconds = Math.min(300, Math.floor((deadline - Date.now() - deliveryReserve) / 1000));
   if (seconds < 30) throw new Error('Studio inference budget elapsed');
@@ -171,10 +176,13 @@ async function runStudio(plan: StudioPlan, workspace: string) {
     { ...options, timeout: (seconds + 30) * 1000, env: { ...options.env, HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1' } });
 
   phase = 'studio-delivery';
-  if ((await lstat(output)).size > 512 * 1024) throw new Error('Studio output too large');
+  if ((await lstat(output)).size > 1024 * 1024) throw new Error('Studio output too large');
   const payload = JSON.parse(await readFile(output, 'utf8')) as { results?: StudioEngineEntry[] };
   const generated = Array.isArray(payload.results) ? payload.results : [];
-  const results = [];
+  const results: StudioEngineEntry[] = [];
+  // Reserve space for broker metadata and per-language error results, so an
+  // exceptionally long batch cannot discard already successful languages.
+  const fits = (result: object) => Buffer.byteLength(JSON.stringify({ results: [...results, result] })) <= 220_000;
   for (const { language } of entries) {
     const matches = generated.filter((entry) => entry?.language === language);
     const item = matches.length === 1 ? matches[0] : undefined;
@@ -188,7 +196,8 @@ async function runStudio(plan: StudioPlan, workspace: string) {
     }
     if (operation === 'translate') {
       if (item.fields && typeof item.fields === 'object' && !Array.isArray(item.fields)) {
-        results.push({ language, fields: item.fields });
+        const proposal = { language, fields: item.fields, warnings: item.warnings };
+        results.push(fits(proposal) ? proposal : { language, error: 'invalid-output' });
       } else {
         results.push({ language, error: 'invalid-output' });
       }
@@ -208,9 +217,15 @@ async function runStudio(plan: StudioPlan, workspace: string) {
       results.push({ language, error: 'invalid-output' });
       continue;
     }
+    let proposal = { language, durationSeconds: duration, spokenText: item.spokenText, mapping: item.mapping, warnings: item.warnings };
+    if (!fits(proposal)) proposal = { ...proposal, mapping: undefined, warnings: [...(item.warnings ?? []), 'mapping-limited'] };
+    if (!fits(proposal)) {
+      results.push({ language, error: 'invalid-output' });
+      continue;
+    }
     try {
       await (await broker(`studio-media/${language}`, new Blob([await readFile(mediaPath)]), fileName)).body?.cancel();
-      results.push({ language, durationSeconds: duration });
+      results.push(proposal);
     } catch (error) {
       if (error instanceof BuildServiceResponseError && [401, 403, 409].includes(error.status)) throw error;
       results.push({ language, error: 'storage-failed' });
