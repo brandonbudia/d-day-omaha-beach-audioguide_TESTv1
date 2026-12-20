@@ -29,6 +29,27 @@ const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 const parisDate = new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit' });
 
 type SettingsRow = { enabled: number; epoch: number; retentionDays: number; historyFloor: string };
+type PrivacyApproval = { controller: string; contact: string; noticeUrl: string; retentionDays: number; approvedAt: number };
+const privacyQuery = 'SELECT controller, contact, notice_url AS noticeUrl, retention_days AS retentionDays, approved_at AS approvedAt FROM statistics_privacy WHERE slot = 1';
+export async function initializeStatisticsPrivacy(db: StatisticsDatabase | undefined) {
+  if (!db) return;
+  const exists = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'statistics_privacy'").first();
+  if (exists) return;
+  const [result] = await db.batch([db.prepare(`CREATE TABLE IF NOT EXISTS statistics_privacy (
+    slot INTEGER PRIMARY KEY CHECK (slot = 1),
+    controller TEXT NOT NULL, contact TEXT NOT NULL, notice_url TEXT NOT NULL,
+    retention_days INTEGER NOT NULL CHECK (retention_days IN (30, 90, 365)),
+    approved_at INTEGER NOT NULL, approved_by TEXT NOT NULL
+  )`)]);
+  if (!result.success) throw new Error('Migration de confidentialité non confirmée.');
+}
+
+export async function statisticsPrivacyApproved(db: StatisticsDatabase | undefined) {
+  if (!db) return false;
+  try {
+    return !!await db.prepare('SELECT 1 AS approved FROM statistics_privacy p JOIN statistics_settings s ON s.slot = p.slot AND s.retention_days = p.retention_days WHERE p.slot = 1').first();
+  } catch { return false; }
+}
 type Event = { id: string; at: number; network: string; language: string; kind: string; station: string; milliseconds: number;
   start?: { at: number; network: string } };
 type Receipt = Omit<Event, 'at' | 'start'> & {
@@ -256,7 +277,7 @@ function adminSettings(settings: SettingsRow, allowEnable: boolean) {
   return { enabled: !!settings.enabled, retentionDays: settings.retentionDays, canEnable: allowEnable };
 }
 
-async function updateSettings(request: Request, db: StatisticsDatabase, allowEnable: boolean, now: number) {
+async function updateSettings(request: Request, db: StatisticsDatabase, allowEnable: boolean, now: number, requirePrivacy: boolean) {
   checkOrigin(request);
   const input = await jsonBody(request);
   if (!isRecord(input) || Object.keys(input).length !== 2 || typeof input.enabled !== 'boolean' ||
@@ -270,19 +291,63 @@ async function updateSettings(request: Request, db: StatisticsDatabase, allowEna
   const next = await db.prepare(`UPDATE statistics_settings
     SET epoch = epoch + (enabled <> ?1), enabled = ?1, retention_days = ?2,
       history_floor = MAX(history_floor, ?3) WHERE slot = 1
+      ${requirePrivacy ? 'AND (?1 = 0 OR EXISTS (SELECT 1 FROM statistics_privacy WHERE slot = 1 AND retention_days = ?2))' : ''}
     RETURNING enabled, epoch, retention_days AS retentionDays, history_floor AS historyFloor`)
     .bind(Number(input.enabled), input.retentionDays, floor).first<SettingsRow>();
-  if (!next) throw new Error('Statistics migration missing.');
-  return response({ settings: adminSettings(next, allowEnable) });
+  if (!next) throw new StatisticsError(409, 'La confidentialité doit être validée pour cette durée de conservation.');
+  return response({ settings: adminSettings(next, requirePrivacy ? await statisticsPrivacyApproved(db) : allowEnable) });
 }
 
-export async function serveStatisticsAdmin(request: Request, db: StatisticsDatabase | undefined, { allowEnable = false, now = Date.now() } = {}) {
+export async function serveStatisticsPrivacy(request: Request, db: StatisticsDatabase | undefined, actor: string, visitorOrigin: string, now = Date.now()) {
+  try {
+    if (!db) throw new StatisticsError(503, 'Stockage statistique indisponible.');
+    await initializeStatisticsPrivacy(db);
+    if (request.method === 'GET') return response({ approval: await db.prepare(privacyQuery).first<PrivacyApproval>() });
+    checkOrigin(request);
+    if (request.method === 'DELETE') {
+      const results = await db.batch([
+        db.prepare('UPDATE statistics_settings SET epoch = epoch + enabled, enabled = 0 WHERE slot = 1'),
+        db.prepare('DELETE FROM statistics_privacy WHERE slot = 1'),
+      ]);
+      if (!results.every(result => result.success)) throw new Error('Révocation non confirmée.');
+      return response({ approval: null });
+    }
+    if (request.method !== 'POST') return response({ error: 'Méthode indisponible.' }, 405);
+    const input = await jsonBody(request);
+    if (!isRecord(input) || typeof input.controller !== 'string' || !input.controller.trim() || input.controller.length > 200 ||
+      typeof input.contact !== 'string' || !input.contact.trim() || input.contact.length > 300 ||
+      typeof input.noticeUrl !== 'string' || input.noticeUrl.length > 500 || typeof input.retentionDays !== 'number' ||
+      !retentions.has(input.retentionDays) || input.noticePublished !== true || input.rightsReviewed !== true ||
+      input.processorsReviewed !== true || input.authorized !== true) {
+      throw new StatisticsError(400, 'Complétez toutes les informations et confirmations de confidentialité.');
+    }
+    let notice: URL;
+    try { notice = new URL(input.noticeUrl); } catch { throw new StatisticsError(400, 'Adresse HTTPS de la notice invalide.'); }
+    if (notice.protocol !== 'https:' || notice.origin !== visitorOrigin || notice.username || notice.password) {
+      throw new StatisticsError(400, 'Indiquez la notice publiée sur l’audioguide TESTv1.');
+    }
+    const approval = await db.prepare(`INSERT INTO statistics_privacy (slot, controller, contact, notice_url, retention_days, approved_at, approved_by)
+      SELECT 1, ?, ?, ?, ?, ?, ? FROM statistics_settings WHERE slot = 1 AND enabled = 0 AND retention_days = ?
+      ON CONFLICT(slot) DO UPDATE SET controller=excluded.controller, contact=excluded.contact, notice_url=excluded.notice_url,
+      retention_days=excluded.retention_days, approved_at=excluded.approved_at, approved_by=excluded.approved_by
+      RETURNING controller, contact, notice_url AS noticeUrl, retention_days AS retentionDays, approved_at AS approvedAt`)
+      .bind(input.controller.trim(), input.contact.trim(), notice.href, input.retentionDays, now, actor, input.retentionDays).first<PrivacyApproval>();
+    if (!approval) throw new StatisticsError(409, 'Désactivez la collecte et vérifiez la durée de conservation avant de valider.');
+    return response({ approval });
+  } catch (error) { return errorResponse(error); }
+}
+
+export async function serveStatisticsAdmin(request: Request, db: StatisticsDatabase | undefined, { allowEnable = false, requirePrivacy = false, now = Date.now() } = {}) {
   try {
     if (request.method !== 'GET' && request.method !== 'PUT') {
       return response({ error: 'Méthode indisponible.' }, 405, { Allow: 'GET, PUT' });
     }
     if (!db) return response({ error: 'Le stockage statistique reste à configurer.' }, 503);
-    if (request.method === 'PUT') return await updateSettings(request, db, allowEnable, now);
+    if (requirePrivacy) {
+      await initializeStatisticsPrivacy(db);
+      allowEnable = await statisticsPrivacyApproved(db);
+    }
+    if (request.method === 'PUT') return await updateSettings(request, db, allowEnable, now, requirePrivacy);
     const today = dayInParis(now);
     const { start, end, station, language, network } = parseReportPeriod(new URL(request.url).searchParams, today);
     const config = await db.prepare(settingsQuery).first<SettingsRow>();
@@ -302,7 +367,7 @@ export async function serveStatisticsAdmin(request: Request, db: StatisticsDatab
     if (!report.success || !coverage.success) throw new Error('D1 did not read the report.');
     const rows: { timeline: StatisticsRow[]; stations: StatisticsRow[]; languages: StatisticsRow[] } = { timeline: [], stations: [], languages: [] };
     for (const { scope, ...row } of report.results as ScopedRow[]) rows[scope].push(row);
-    return response({ settings: adminSettings(config, allowEnable),
+    return response({ settings: { ...adminSettings(config, allowEnable), ...(requirePrivacy && { privacy: await db.prepare(privacyQuery).first<PrivacyApproval>() }) },
       coverage: { ...coverage.results[0], dailyLimit, receiptCapacity, rollupCapacity }, ...rows });
   } catch (error) { return errorResponse(error); }
 }

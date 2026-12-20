@@ -8,7 +8,7 @@ import { buildId, codeCommit, createCloudflareBuildJobs, createGitHubBuildDispat
 import { verifiesPrivateVersion, versionPreviewUrl } from './cloudflare-version-preview';
 import { acousticReference, acousticSelection, maxAcousticBytes, type AcousticRequest } from './acoustic-alignment';
 import type { EditorialDraft } from './releases';
-import { serveStatisticsAdmin, type StatisticsDatabase } from './statistics';
+import { serveStatisticsAdmin, serveStatisticsPrivacy, type StatisticsDatabase } from './statistics';
 import { planStudioJob, studioCapabilities, studioSelection } from './studio-jobs';
 import { readStudioPreview, studioJobView } from './studio-broker';
 
@@ -73,7 +73,10 @@ async function serve(request: Request, env: Env, context: Context) {
     return Response.json({ error: 'Origine refusée.' }, { status: 403 });
   }
   if (url.pathname === '/api/statistics') {
-    return serveStatisticsAdmin(request, env.STATISTICS_DB, { allowEnable: env.STATISTICS_PRIVACY_APPROVED === 'true' });
+    return serveStatisticsAdmin(request, env.STATISTICS_DB, { requirePrivacy: true });
+  }
+  if (url.pathname === '/api/statistics/privacy') {
+    return serveStatisticsPrivacy(request, env.STATISTICS_DB, identity.email, 'https://dday-audioguide-testv1.brandonbudia19.workers.dev');
   }
   const database = env.EDITORIAL_DRAFTS;
   const mediaStore = database && env.MEDIA_STORAGE_URL && env.MEDIA_STORAGE_KEY

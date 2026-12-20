@@ -12,7 +12,7 @@ function installStatisticsFixture() {
   const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Paris' }).format(new Date());
   const fixture = [];
   const requests = [];
-  let settings = { enabled: false, retentionDays: 90, canEnable: false };
+  let settings = { enabled: false, retentionDays: 90, canEnable: false, privacy: null };
   for (let offset = 0; offset < 40; offset++) {
     const date = new Date(Date.parse(day) - offset * 86_400_000).toISOString().slice(0, 10);
     for (const [index, network] of ['online', 'offline', 'unknown'].entries()) {
@@ -95,6 +95,7 @@ test('the statistics dashboard renders its four network columns, filters and exp
     assert(await tab.evaluate(() => document.getElementById('statistics-coverage').textContent.includes('Collecte désactivée')));
     assert(await tab.evaluate(() => document.getElementById('statistics-updated').textContent.includes('Dernière actualisation réussie')));
     assert(await tab.evaluate(() => document.getElementById('statistics-explanation').textContent.includes('après reconnexion')));
+    assert(await tab.evaluate(() => document.getElementById('statistics-privacy-status').textContent.includes('Aucune validation enregistrée')));
     await capture(tab, 'statistiques-ordinateur.png');
 
     assert(await tab.evaluate(() => document.querySelector('#statistics-settings').closest('details').open));
@@ -102,7 +103,7 @@ test('the statistics dashboard renders its four network columns, filters and exp
     await tab.evaluate(() => { document.querySelector('#statistics-settings [name=retentionDays]').value = '30'; });
     await tab.click('#statistics-settings button');
     await tab.waitFor(() => document.getElementById('statistics-settings-status').textContent.includes('enregistrés'));
-    await tab.click('#statistics-panel details > summary', 'Activation et conservation des statistiques');
+    await tab.click('#statistics-panel details:has(#statistics-settings) > summary', 'Activation et conservation des statistiques');
 
     await tab.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 1710, deviceScaleFactor: 1, mobile: true });
     assert(await tab.evaluate(() => document.documentElement.scrollWidth <= 390 &&

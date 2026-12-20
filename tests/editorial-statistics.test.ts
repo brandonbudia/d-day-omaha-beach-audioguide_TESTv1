@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
-import { pruneStatistics, serveStatisticsAdmin, serveStatisticsPublic, type StatisticsDatabase, type StatisticsRow } from '../tools/editorial/statistics';
+import { pruneStatistics, serveStatisticsAdmin, serveStatisticsPrivacy, serveStatisticsPublic, statisticsPrivacyApproved, type StatisticsDatabase, type StatisticsRow } from '../tools/editorial/statistics';
 
 const publicOrigin = 'https://guide.test';
 const adminOrigin = 'https://atelier.test';
@@ -17,6 +17,7 @@ function fixture(context: TestContext) {
   const sqlite = new DatabaseSync(':memory:');
   context.after(() => sqlite.close());
   sqlite.exec(readFileSync(new URL('../tools/editorial/d1-statistics/0001_statistics.sql', import.meta.url), 'utf8'));
+  sqlite.exec(readFileSync(new URL('../tools/editorial/d1-statistics/0002_privacy_approval.sql', import.meta.url), 'utf8'));
   function prepare(sql: string, values: SQLInputValue[] = []) {
     const statement = sqlite.prepare(sql);
     return {
@@ -57,6 +58,34 @@ function fixture(context: TestContext) {
 
 const event = (kind = 'play', overrides = {}) => ({
   id: randomUUID(), at: beforeParisMidnight, language: 'fr', network: 'online', kind, station: '05', ...overrides,
+});
+
+test('human privacy approval is durable, separate from activation and revocable', async context => {
+  const { db, sqlite, publicGet, upload } = fixture(context);
+  sqlite.exec('DROP TABLE statistics_privacy');
+  const admin = (body: object) => serveStatisticsAdmin(new Request(adminOrigin + '/api/statistics', {
+    method: 'PUT', headers: { Origin: adminOrigin, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  }), db, { requirePrivacy: true, now });
+  const privacy = (method: string, body?: object, origin = adminOrigin) => serveStatisticsPrivacy(new Request(adminOrigin + '/api/statistics/privacy', {
+    method, headers: { Origin: origin, 'Content-Type': 'application/json' }, ...(body && { body: JSON.stringify(body) }),
+  }), db, 'admin@test.example', publicOrigin, now);
+  const approval = { controller: 'Musée de recette', contact: 'contact@test.example', noticeUrl: publicOrigin + '/',
+    retentionDays: 90, noticePublished: true, rightsReviewed: true, processorsReviewed: true, authorized: true };
+  assert.equal(await statisticsPrivacyApproved(db), false);
+  assert.equal((await admin({ enabled: true, retentionDays: 90 })).status, 409);
+  assert.equal((await privacy('POST', { ...approval, authorized: false })).status, 400);
+  assert.equal((await privacy('POST', approval, publicOrigin)).status, 403);
+  assert.equal((await privacy('POST', { ...approval, noticeUrl: 'https://other.example/' })).status, 400);
+  assert.equal((await privacy('POST', approval)).status, 200);
+  assert.equal(await statisticsPrivacyApproved(db), true);
+  assert.equal((await (await publicGet()).json()).enabled, false);
+  assert.equal((await admin({ enabled: true, retentionDays: 30 })).status, 409);
+  assert.equal((await admin({ enabled: true, retentionDays: 90 })).status, 200);
+  assert.equal((await upload({ epoch: 2, events: [event()] })).status, 200);
+  assert.equal((await privacy('DELETE')).status, 200);
+  assert.equal(await statisticsPrivacyApproved(db), false);
+  assert.equal((await (await publicGet()).json()).enabled, false);
+  assert.equal((await upload({ epoch: 2, events: [event()] })).status, 409);
 });
 
 test('statistics default to disabled, prohibit foreign origins, validate events and forget the old epoch', async (context) => {

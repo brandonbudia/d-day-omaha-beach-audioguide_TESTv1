@@ -216,6 +216,10 @@ export function setupStatisticsDashboard({ panel, api, stations = [] }) {
   const ranking = find('#statistics-ranking');
   const reportButton = find('#statistics-filters button[type="submit"]');
   const settingsButton = find('#statistics-settings button[type="submit"]');
+  const privacyForm = find('#statistics-privacy-form');
+  const privacyButton = privacyForm.querySelector('button[type="submit"]');
+  const privacyRevoke = find('#statistics-privacy-revoke');
+  const privacyStatus = find('#statistics-privacy-status');
   let stationsById = new Map();
   let view;
   let reporting = false;
@@ -258,6 +262,15 @@ export function setupStatisticsDashboard({ panel, api, stations = [] }) {
     find('#statistics-consent-lock').hidden = !settings.enabled.disabled;
     settings.retentionDays.disabled = settingsButton.disabled = false;
     updateSettingsButton();
+    if (Object.hasOwn(value, 'privacy')) {
+      const approval = value.privacy;
+      privacyStatus.textContent = approval
+        ? `Validation enregistrée le ${new Date(approval.approvedAt).toLocaleString('fr-FR')} · ${approval.retentionDays} jours. Responsable : ${approval.controller}. Contact : ${approval.contact}. Notice : ${approval.noticeUrl}. ${value.canEnable ? 'Activation disponible.' : 'Durée modifiée : nouvelle validation requise.'}`
+        : 'Aucune validation enregistrée. Complétez les informations et confirmez après vérification humaine.';
+      privacyForm.hidden = !!approval && value.canEnable;
+      privacyRevoke.hidden = !approval;
+      privacyButton.disabled = value.enabled;
+    }
   }
 
   function dateFields() {
@@ -469,6 +482,32 @@ export function setupStatisticsDashboard({ panel, api, stations = [] }) {
 
   filterForm.addEventListener('submit', (event) => { event.preventDefault(); void refresh(); });
   settings.enabled.addEventListener('change', updateSettingsButton);
+  privacyForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (writing || reporting || !confirmedSettings || confirmedSettings.enabled) return;
+    const values = privacyForm.elements;
+    const payload = { controller: values.controller.value, contact: values.contact.value, noticeUrl: values.noticeUrl.value,
+      retentionDays: confirmedSettings.retentionDays, noticePublished: values.noticePublished.checked,
+      rightsReviewed: values.rightsReviewed.checked, processorsReviewed: values.processorsReviewed.checked, authorized: values.authorized.checked };
+    writing = true;
+    privacyButton.disabled = true;
+    try {
+      await api('statistics/privacy', 'POST', payload);
+      privacyForm.reset();
+      message(privacyStatus, 'Validation enregistrée. La collecte reste désactivée.');
+    } catch (error) { message(privacyStatus, error.message, true); return; }
+    finally { writing = false; privacyButton.disabled = false; }
+    await refresh();
+  });
+  privacyRevoke.addEventListener('click', async () => {
+    if (writing || reporting || !window.confirm('Retirer la validation et arrêter la collecte ? Les données reçues suivent leur conservation habituelle.')) return;
+    writing = true;
+    privacyRevoke.disabled = true;
+    try { await api('statistics/privacy', 'DELETE'); }
+    catch (error) { message(privacyStatus, error.message, true); return; }
+    finally { writing = false; privacyRevoke.disabled = false; }
+    await refresh();
+  });
   filters.period.addEventListener('change', dateFields);
   chartMetric.addEventListener('change', drawChart);
   ranking.addEventListener('change', drawStations);

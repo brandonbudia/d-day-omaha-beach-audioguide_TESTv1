@@ -23,18 +23,18 @@ const contents = `
   import { WorkerEntrypoint } from 'cloudflare:workers';
   import workshop from './cloudflare-workshop.ts';
   import { serveCloudflareBuild } from './cloudflare-build-service.ts';
-  import { pruneStatistics, serveStatisticsPublic } from './statistics.ts';
+  import { pruneStatistics, serveStatisticsPublic, statisticsPrivacyApproved } from './statistics.ts';
   const assets = new Map(${JSON.stringify(assets)});
   export class EditorialBuilds extends WorkerEntrypoint {
     fetch(request) { return serveCloudflareBuild(request, this.env, ${JSON.stringify(visitor.outputFiles[0].text)}); }
   }
   export class StatisticsCollector extends WorkerEntrypoint {
-    fetch(request) {
+    async fetch(request) {
       const { hostname, pathname } = new URL(request.url);
       if (hostname !== 'dday-audioguide-testv1.brandonbudia19.workers.dev' || pathname !== '/api/statistics') {
         return new Response(null, { status: 404 });
       }
-      const db = this.env.STATISTICS_PRIVACY_APPROVED === 'true' ? this.env.STATISTICS_DB : undefined;
+      const db = await statisticsPrivacyApproved(this.env.STATISTICS_DB) ? this.env.STATISTICS_DB : undefined;
       return serveStatisticsPublic(request, db);
     }
   }

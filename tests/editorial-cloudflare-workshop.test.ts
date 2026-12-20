@@ -11,7 +11,7 @@ const signedIn = { access: { getIdentity: async () => ({ email: 'admin@example.t
 
 test('workshop requires the verified Access context before reading assets or APIs', async () => {
   const env = { ASSETS: { fetch: async () => assert.fail('an anonymous request must not read an asset') } };
-  for (const path of ['/', '/editor.mjs', '/admin-shell.mjs', '/admin-guide.mjs', '/admin-jobs.mjs', '/admin.css', '/catalog.json', '/api/studio', '/api/jobs', '/api/languages?stationId=10&language=fr', '/api/alignment', '/api/statistics']) {
+  for (const path of ['/', '/editor.mjs', '/admin-shell.mjs', '/admin-guide.mjs', '/admin-jobs.mjs', '/admin.css', '/catalog.json', '/api/studio', '/api/jobs', '/api/languages?stationId=10&language=fr', '/api/alignment', '/api/statistics', '/api/statistics/privacy']) {
     const response = await workshop.fetch(new Request(origin + path), env, {});
     assert.equal(response.status, 403);
     assert.equal(response.headers.get('Cache-Control'), 'private, no-store');

@@ -50,11 +50,29 @@
           <p id="statistics-coverage" role="status" class="statistics-collection">Vérification de la collecte…</p>
           <p class="muted" id="statistics-updated">Dernière actualisation : en attente.</p>
           <p class="muted" id="statistics-explanation"></p>
+          <details class="statistics-group" id="statistics-privacy-panel" open>
+            <summary>Validation de la confidentialité</summary>
+            <p id="statistics-privacy-status" role="status">Validation à vérifier…</p>
+            <p>Le musée doit renseigner et publier sa notice de confidentialité depuis Paramètres du musée, dans les sept langues, avant toute activation. Le consentement reste facultatif. Les événements en attente de plus de sept jours sont écartés à la reprise ou à la synchronisation, le choix expire après 180 jours, les reçus de déduplication expirent après sept jours et les agrégats suivent la durée sélectionnée (purge quotidienne). Le retrait efface la file locale ; les agrégats reçus suivent la rétention. Les tables statistiques ne contiennent ni adresse IP, ni identité de visiteur, ni géolocalisation précise.</p>
+            <form id="statistics-privacy-form">
+              <label>Responsable du traitement (nom officiel)<input name="controller" required maxlength="200"></label>
+              <label>Contact pour exercer les droits<input name="contact" required maxlength="300"></label>
+              <label>Adresse HTTPS de la notice publique<input name="noticeUrl" type="url" required maxlength="500"></label>
+              <p>La validation porte sur la durée de conservation actuellement enregistrée.</p>
+              <label class="save-option"><input name="noticePublished" type="checkbox" required> J’ai vérifié que la notice publiée est accessible dans les sept langues et décrit les finalités, données, consentement, retrait et durées.</label>
+              <label class="save-option"><input name="rightsReviewed" type="checkbox" required> J’ai vérifié les modalités d’exercice des droits, le contact et la possibilité de saisir la CNIL.</label>
+              <label class="save-option"><input name="processorsReviewed" type="checkbox" required> J’ai vérifié les destinataires, sous-traitants, éventuels transferts et les journaux techniques de l’hébergement.</label>
+              <label class="save-option"><input name="authorized" type="checkbox" required> Je suis habilité par le responsable du traitement à confirmer cette configuration.</label>
+              <button type="submit" disabled>Valider la configuration de confidentialité</button>
+            </form>
+            <button type="button" id="statistics-privacy-revoke" hidden>Retirer la validation et désactiver la collecte</button>
+            <p class="muted">Cette validation ne déclenche aucune collecte. L’activation est une action séparée dans les paramètres ci-dessous.</p>
+          </details>
           <details class="statistics-group" open>
             <summary>Activation et conservation des statistiques</summary>
             <form id="statistics-settings">
               <label class="save-option"><input name="enabled" type="checkbox" disabled> Collecte active (avec consentement des visiteurs)</label>
-              <p class="muted" id="statistics-consent-lock" hidden>Activation verrouillée : la configuration de confidentialité doit être validée avant de pouvoir activer la collecte.</p>
+              <p class="muted" id="statistics-consent-lock" hidden>Activation verrouillée : remplissez et confirmez la validation de confidentialité ci-dessus pour la durée de conservation choisie.</p>
               <label>Conservation des données reçues<select name="retentionDays" disabled></select></label>
               <p class="muted" id="statistics-storage"></p>
               <p class="muted">Le refus et le retrait du consentement laissent toutes les fonctionnalités de l’audioguide accessibles. Les appareils qui restent hors ligne peuvent conserver des actions encore inconnues du tableau de bord.</p>
