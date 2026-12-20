@@ -6,7 +6,8 @@ import { createCloudflareMedia } from './cloudflare-media';
 import { cloudflarePublicationPlan, createCloudflarePublication, readPublicationCommand } from './cloudflare-publication';
 import { buildId, codeCommit, createCloudflareBuildJobs, createGitHubBuildDispatch } from './cloudflare-build-jobs';
 import { verifiesPrivateVersion, versionPreviewUrl } from './cloudflare-version-preview';
-import { acousticReference, acousticSelection, maxAcousticBytes, type AcousticRequest } from './acoustic-alignment';
+import { acousticReference, acousticSelection, maxAcousticBytes, speechForAlignment, type AcousticRequest } from './acoustic-alignment';
+import { studioTextSha256 } from './draft.mjs';
 import type { EditorialDraft } from './releases';
 import { serveStatisticsAdmin, serveStatisticsPrivacy, type StatisticsDatabase } from './statistics';
 import { planStudioJob, studioCapabilities, studioSelection } from './studio-jobs';
@@ -191,7 +192,13 @@ async function serve(request: Request, env: Env, context: Context) {
     if (expectedRevision !== undefined && expectedRevision !== revision) return reject(409, 'Le brouillon a changé, vérifiez la station avant de relancer.');
     if (media.bytes <= 0 || media.bytes > maxAcousticBytes) return reject(422, 'Limitez le MP3 à 12 Mio et trois minutes par demande.');
     if (!reference) return reject(422, 'Saisissez un passage par ligne, dans la limite de 3 600 octets et 900 mots.');
-    const job = await buildJobs.enqueueAlignment(revision, env.TESTV1_WORKFLOW_COMMIT!, { ...selection, ...reference, bytes: media.bytes }, requestId);
+    const track = station?.studio?.audio?.[selection.language];
+    const narration = station?.studio?.narrations?.[selection.language]?.text;
+    const speechReview = !!track?.speech && track.sha256 === media.sha256;
+    const speechPassages = speechReview && narration && track.textSha256 === await studioTextSha256(narration)
+      ? speechForAlignment(reference.reference, narration, track.speech!) : undefined;
+    const job = await buildJobs.enqueueAlignment(revision, env.TESTV1_WORKFLOW_COMMIT!,
+      { ...selection, ...reference, bytes: media.bytes, ...(speechReview ? { speechReview, speechPassages } : {}) }, requestId);
     if (!job) return reject(409, 'Un traitement est déjà en cours ou le brouillon a changé.');
     return acceptedBuild(job.id);
   }

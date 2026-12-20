@@ -1,6 +1,7 @@
 import {
   LANGUAGES, STUDIO_GLOSSARY_LIMIT, STUDIO_NARRATION_LIMIT, STUDIO_TRANSLATION_FIELDS,
   replaceStudioAudio, restoreStudioAudio, studioSourceText, studioTargetSha256, studioTextSha256, studioTranslationSha256,
+  studioVoiceProfile, studioAudioPreferencesSha256, studioGlossarySha256,
 } from './draft.mjs';
 
 const fieldLabels = { title: 'Titre', subtitle: 'Résumé', description: 'Description', sector: 'Secteur', narration: 'Narration' };
@@ -46,12 +47,15 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
   const speed = $('studio-speed');
   const pause = $('studio-pause');
   const gain = $('studio-gain');
+  const previewText = $('studio-preview-text');
+  const pronunciationRules = $('studio-pronunciation-rules');
   const audioBatch = $('studio-audio-languages');
   let language = 'fr';
   let contextIdentity = '';
   let savedNarration = { text: '', status: 'draft' };
   let savedGlossaryInputs;
   let savedGlossarySelection;
+  let savedPronunciations = '';
   let glossary = [];
   let availableVoices = [];
   let segments = [];
@@ -110,9 +114,11 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
   const glossaryInputs = () => ({
     term: $('studio-glossary-term').value, translation: $('studio-glossary-translation').value,
     pronunciation: $('studio-glossary-pronunciation').value, preserve: $('studio-glossary-preserve').checked,
+    variants: $('studio-glossary-variants').value,
   });
   const glossaryDirty = () => !!savedGlossaryInputs && JSON.stringify(glossaryInputs()) !== JSON.stringify(savedGlossaryInputs);
-  const dirty = () => narrationDirty() || glossaryDirty();
+  const pronunciationDirty = () => pronunciationRules.value !== savedPronunciations;
+  const dirty = () => narrationDirty() || glossaryDirty() || pronunciationDirty();
   const askLeave = () => !dirty() || window.confirm('Quitter les modifications du studio sans les enregistrer ?');
   const requireClean = () => {
     if (dirty()) throw new Error('Enregistrez ou annulez les modifications du studio avant de continuer.');
@@ -145,6 +151,7 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
     $('studio-glossary-term').value = entry?.term ?? '';
     $('studio-glossary-translation').value = entry?.translations?.[key] ?? '';
     $('studio-glossary-pronunciation').value = entry?.pronunciations?.[key] ?? '';
+    $('studio-glossary-variants').value = (entry?.variants?.[key] ?? []).join('\n');
     $('studio-glossary-preserve').checked = entry?.preserve ?? false;
     $('studio-remove-term').hidden = !entry;
     savedGlossaryInputs = glossaryInputs();
@@ -207,7 +214,10 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
       if (input.disabled) input.checked = false;
     }
     $('studio-audio-batch').hidden = !audioLanguages.some((input) => !input.disabled);
-    const profile = context.draft.studio?.voices?.[language];
+    const profile = studioVoiceProfile(context.draft, context.station, language);
+    const local = !!context.station.studio?.voices?.[language];
+    $('studio-reset-station-voice').hidden = !local;
+    $('studio-voice-scope').textContent = local ? 'Profil personnalisé de cette station.' : 'Profil du musée pour cette langue.';
     const chosen = reset ? profile?.id : voice.value;
     voice.replaceChildren(...availableVoices.map(({ id, label }) => new Option(label ?? id, id)));
     if (availableVoices.some(({ id }) => id === chosen)) voice.value = chosen;
@@ -237,16 +247,21 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
     const version = station.studio?.translationSources?.[language] ?? {};
     const currentLang = language;
     const badges = entry ? [reviewLabels[entry.status], originLabels[entry.origin]] : ['Narration à rédiger'];
-    const [sourceSha, audioTextSha, staleFields] = await Promise.all([
+    const [sourceSha, audioTextSha, staleFields, preferencesSha, glossarySha] = await Promise.all([
       entry?.sourceSha256 && studioTextSha256(studioSourceText(station, 'narration')),
       track?.textSha256 && studioTextSha256(entry?.text ?? ''),
       Promise.all(Object.entries(version).map(async ([field, { sourceSha256 }]) =>
         await studioTextSha256(studioSourceText(station, field)) === sourceSha256 ? null : fieldLabels[field])),
+      track?.preferencesSha256 && studioAudioPreferencesSha256(context.draft, station, currentLang),
+      studioGlossarySha256(context.draft, currentLang),
     ]);
     if (current !== contextIdentity || station !== read()?.station || currentLang !== language) return;
     if (sourceSha && sourceSha !== entry.sourceSha256) badges.push('Narration à revoir après modification du français');
     if (audioTextSha && audioTextSha !== track.textSha256) badges.push('Audio lié à une version précédente du texte');
+    if (preferencesSha && preferencesSha !== track.preferencesSha256) badges.push('Réglages vocaux ou prononciations modifiés depuis la génération');
     if (staleFields.some(Boolean)) badges.push(`Traduction à revoir · ${staleFields.filter(Boolean).join(', ')}`);
+    const glossarySources = [entry, ...Object.values(version)];
+    if (glossarySources.some(item => item?.glossarySha256 && glossarySha !== item.glossarySha256)) badges.push('Glossaire modifié depuis une traduction');
     $('studio-language-status').textContent = badges.join(' · ');
   }
 
@@ -263,6 +278,7 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
     const identity = `${context.station.id}:${language}:${context.station.archived}`;
     const changed = reset || identity !== contextIdentity;
     if (changed) {
+      previewText.value = '';
       contextIdentity = identity;
       stopAudioAt = undefined;
       audio.pause();
@@ -277,6 +293,14 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
       report();
     }
     if (changed || !narrationDirty()) loadNarration(context.station.studio?.narrations?.[language]);
+    if (changed || !pronunciationDirty()) {
+      savedPronunciations = (context.station.studio?.pronunciations?.[language] ?? []).map(({ term, spoken }) => `${term} = ${spoken}`).join('\n');
+      pronunciationRules.value = savedPronunciations;
+    }
+    $('studio-pronunciations').hidden = context.station.archived;
+    const speech = context.station.studio?.audio?.[language]?.speech;
+    $('studio-current-speech').hidden = !speech;
+    $('studio-current-spoken').textContent = speech?.spokenText ?? '';
     const original = studioSourceText(context.station, 'narration');
     $('studio-french-text').textContent = original;
     $('studio-french-reference').hidden = language === 'fr' || !original;
@@ -299,7 +323,7 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
   async function selectLanguage(next, watchJobs = true) {
     if (!LANGUAGES.includes(next)) return false;
     if (next === language) return true;
-    if (narrationDirty() && !window.confirm('Quitter la narration sans enregistrer ?')) {
+    if ((narrationDirty() || pronunciationDirty()) && !window.confirm('Quitter la narration ou les prononciations sans enregistrer ?')) {
       picker.value = language;
       return false;
     }
@@ -327,16 +351,18 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
       requireClean();
       const actual = read();
       if (!actual || actual.station.id !== context.station.id || actual.station.archived) return;
-      const [source, target] = await Promise.all([
+      const [source, target, glossarySha] = await Promise.all([
         studioTranslationSha256(actual.station, selected), studioTargetSha256(actual.station, result.language, selected),
+        studioGlossarySha256(actual.draft, result.language),
       ]);
-      if (source !== result.translation.sourceSha256 || target !== result.translation.targetSha256) {
-        throw new Error('Le français ou le brouillon de cette langue a changé. La proposition reste disponible pour comparaison.');
+      if (source !== result.translation.sourceSha256 || target !== result.translation.targetSha256 ||
+          (result.translation.glossarySha256 && glossarySha !== result.translation.glossarySha256)) {
+        throw new Error('Le français, le brouillon de cette langue ou le glossaire a changé. La proposition reste disponible pour comparaison.');
       }
       if (!window.confirm(`Utiliser les champs proposés en ${languageNames.of(result.language)} dans le brouillon ? Ils seront à vérifier.`)) return;
       const hashes = Object.fromEntries(await Promise.all(selected.map(async (field) =>
         [field, await studioTextSha256(studioSourceText(actual.station, field))])));
-      if (read()?.station !== actual.station) throw new Error('Le brouillon a changé. Vérifiez la proposition avant de recommencer.');
+      if (read()?.draft !== actual.draft || read()?.station !== actual.station) throw new Error('Le brouillon a changé. Vérifiez la proposition avant de recommencer.');
       mutate((next, station) => {
         const studio = station.studio ??= {};
         const sheet = selected.filter((field) => field !== 'narration');
@@ -347,13 +373,13 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
           const sources = ((studio.translationSources ??= {})[result.language] ??= {});
           for (const field of sheet) {
             entry.fields[field] = result.translation.fields[field];
-            sources[field] = { sourceSha256: hashes[field], origin: 'generated' };
+            sources[field] = { sourceSha256: hashes[field], origin: 'generated', glossarySha256: result.translation.glossarySha256 };
           }
           entry.status = 'review';
         }
         if (selected.includes('narration')) {
           (studio.narrations ??= {})[result.language] = { text: result.translation.fields.narration, status: 'review',
-            origin: 'generated', sourceSha256: hashes.narration };
+            origin: 'generated', sourceSha256: hashes.narration, glossarySha256: result.translation.glossarySha256 };
         }
       }, 'Traduction proposée enregistrée pour relecture.');
       accept.disabled = true;
@@ -372,6 +398,12 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
     if (pauseMs !== undefined) description.push(`pause ${pauseMs} ms`);
     if (gainDb !== undefined) description.push(`volume ${gainDb} dB`);
     article.append(node('p', description.join(' · ')));
+    for (const note of result.audio.reviewNotes ?? []) article.append(node('p', note));
+    if (result.audio.provenance.speech) {
+      const details = node('details');
+      details.append(node('summary', 'Texte prononcé'), Object.assign(node('p', result.audio.provenance.speech.spokenText), { className: 'language-reference' }));
+      article.append(details);
+    }
     article.append(player);
     if (result.audio.preview) return;
     const accept = Object.assign(node('button', 'Associer cet audio au brouillon'), { type: 'button' });
@@ -379,12 +411,16 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
       requireClean();
       const actual = getContext(result.language);
       if (!actual || actual.station.id !== context.station.id || actual.station.archived) return;
-      const textSha = await studioTextSha256(actual.station.studio?.narrations?.[result.language]?.text ?? '');
-      if (actual.currentMedia?.sha256 !== (result.audio.baseAudioSha256 ?? undefined) || textSha !== result.audio.provenance.textSha256) {
-        throw new Error('Le texte ou la piste a changé. Comparez les versions avant de relancer la génération.');
+      const [textSha, preferencesSha] = await Promise.all([
+        studioTextSha256(actual.station.studio?.narrations?.[result.language]?.text ?? ''),
+        studioAudioPreferencesSha256(actual.draft, actual.station, result.language),
+      ]);
+      if (actual.currentMedia?.sha256 !== (result.audio.baseAudioSha256 ?? undefined) || textSha !== result.audio.provenance.textSha256 ||
+          (result.audio.provenance.preferencesSha256 && preferencesSha !== result.audio.provenance.preferencesSha256)) {
+        throw new Error('Le texte, la piste ou les réglages de synthèse ont changé. Comparez les versions avant de relancer la génération.');
       }
       if (!window.confirm(`Associer la piste ${result.language.toUpperCase()} au brouillon ? Vérifiez ensuite sa transcription.`)) return;
-      if (getContext(result.language)?.station !== actual.station) throw new Error('Le brouillon a changé.');
+      if (getContext(result.language)?.draft !== actual.draft || getContext(result.language)?.station !== actual.station) throw new Error('Le brouillon a changé.');
       mutate((next, station) => replaceStudioAudio(station, result.language, result.audio.media, result.audio.provenance),
         'Piste prête à être relue avec sa transcription.');
       accept.disabled = true;
@@ -491,6 +527,11 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
     }
     const options = operation === 'translate' ? { fields: selected } : {};
     if (operation !== 'translate' && !useDefaultVoices) options.voice = voiceSettings();
+    if (operation === 'preview' && previewText.value.trim()) {
+      const excerpt = previewText.value.trim();
+      if (!context.station.studio?.narrations?.[language]?.text.includes(excerpt)) throw new Error('Copiez un passage exact de la narration enregistrée.');
+      options.previewText = excerpt;
+    }
     pauseMonitoring();
     requestedJobId = undefined;
     const request = generation;
@@ -501,6 +542,7 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
       const next = await startJob({ station, operation, languages, ...options });
       if (generation === request && read()?.station.id === station && panel.open) {
         requests.delete(station);
+        requestedJobId = next?.id;
         renderJob(read(), next);
       }
     } finally {
@@ -532,10 +574,12 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
     const origin = previous?.origin === 'generated' && previous.text !== value ? 'edited' : previous?.origin ?? 'manual';
     const sourceSha256 = previous?.sourceSha256 && status === 'validated'
       ? await studioTextSha256(studioSourceText(context.station, 'narration')) : previous?.sourceSha256;
+    const glossarySha256 = previous?.glossarySha256 && status === 'validated'
+      ? await studioGlossarySha256(context.draft, currentLanguage) : previous?.glossarySha256;
     if (language !== currentLanguage || read()?.station !== context.station) throw new Error('La station ou la langue a changé.');
     mutate((next, station) => {
       const narrations = ((station.studio ??= {}).narrations ??= {});
-      if (value) narrations[currentLanguage] = { text: value, status, origin, ...(sourceSha256 ? { sourceSha256 } : {}) };
+      if (value) narrations[currentLanguage] = { text: value, status, origin, ...(sourceSha256 ? { sourceSha256 } : {}), ...(glossarySha256 ? { glossarySha256 } : {}) };
       else delete narrations[currentLanguage];
     }, 'Narration enregistrée dans le brouillon.');
     loadNarration(read()?.station.studio?.narrations?.[language]);
@@ -578,6 +622,38 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
     const profile = voiceSettings();
     mutate((next) => (((next.studio ??= {}).voices ??= {})[language] = profile), 'Profil vocal du musée enregistré.');
   }));
+  $('studio-station-voice').addEventListener('click', action(() => {
+    requireClean();
+    const profile = voiceSettings();
+    mutate((next, station) => (((station.studio ??= {}).voices ??= {})[language] = profile), 'Profil vocal de la station enregistré.');
+    refresh();
+  }));
+  $('studio-reset-station-voice').addEventListener('click', action(() => {
+    requireClean();
+    mutate((next, station) => { delete station.studio.voices[language]; }, 'Profil du musée rétabli.');
+    refreshVoices(read(), true);
+  }));
+  function savePronunciations() {
+    const rules = pronunciationRules.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
+      const separator = line.indexOf('=');
+      if (separator <= 0) throw new Error('Utilisez une ligne « terme = prononciation » par correction.');
+      const term = line.slice(0, separator).trim();
+      const spoken = line.slice(separator + 1).trim();
+      if (!term || !spoken || term.length > 120 || spoken.length > 160) throw new Error('Correction invalide ou trop longue.');
+      return { term, spoken };
+    });
+    if (rules.length > STUDIO_GLOSSARY_LIMIT || new Set(rules.map(({ term }) => term.toLowerCase().normalize('NFC'))).size !== rules.length) {
+      throw new Error('Limitez les corrections à 60 termes distincts.');
+    }
+    mutate((next, station) => {
+      const dictionary = ((station.studio ??= {}).pronunciations ??= {});
+      if (rules.length) dictionary[language] = rules;
+      else delete dictionary[language];
+    }, 'Prononciations locales enregistrées.');
+    savedPronunciations = pronunciationRules.value;
+    refresh();
+  }
+  $('studio-pronunciation-form').addEventListener('submit', action(savePronunciations));
   $('studio-translate').addEventListener('click', action((event) => generate('translate', [language], event.currentTarget)));
   $('studio-translate-all').addEventListener('click', action((event) => generate('translate', LANGUAGES.filter((id) => id !== 'fr'), event.currentTarget)));
   $('studio-synthesize').addEventListener('click', action((event) => generate('synthesize', [language], event.currentTarget)));
@@ -595,12 +671,19 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
     });
   }
   function saveGlossary() {
-    const { term, translation, pronunciation, preserve } = glossaryInputs();
+    const { term, translation, pronunciation, preserve, variants } = glossaryInputs();
     const index = glossarySelect.value === '' ? glossary.length : Number(glossarySelect.value);
     if (index >= STUDIO_GLOSSARY_LIMIT) throw new Error(`Le glossaire peut contenir ${STUDIO_GLOSSARY_LIMIT} termes.`);
     const lang = glossaryLanguage.value;
     const previous = glossary[index];
-    const next = { ...previous, term, preserve, translations: { ...previous?.translations }, pronunciations: { ...previous?.pronunciations } };
+    const accepted = variants.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    if (accepted.length > 5 || accepted.some(item => item.length > 100) || new Set(accepted.map(item => item.toLowerCase())).size !== accepted.length) {
+      throw new Error('Saisissez au maximum cinq variantes différentes, de 100 caractères chacune.');
+    }
+    const next = { ...previous, term, preserve, translations: { ...previous?.translations }, pronunciations: { ...previous?.pronunciations },
+      variants: { ...previous?.variants } };
+    if (accepted.length) next.variants[lang] = accepted;
+    else delete next.variants[lang];
     for (const [field, value] of [['translations', translation], ['pronunciations', pronunciation]]) {
       if (value.trim()) next[field][lang] = value.trim();
       else delete next[field][lang];
@@ -625,6 +708,7 @@ export function setupStudioEditor({ getContext, mutate, openTimings, importAudio
         validate($('studio-glossary-form'), 'Glossaire');
         saveGlossary();
       }
+      if (pronunciationDirty()) savePronunciations();
     },
     openLanguage: async (target) => {
     if (!await selectLanguage(target)) return false;

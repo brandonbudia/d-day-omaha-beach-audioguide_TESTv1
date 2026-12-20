@@ -131,6 +131,19 @@ test('editorial build preserves its draft snapshot, is claimed by one run and ca
   assert(deliberateRetry && deliberateRetry.id !== studio.id);
   assert.equal((await builds.cancelStudio(selection.station, deliberateRetry.id))?.id, deliberateRetry.id);
   assert.equal((await builds.summaries(deliberateRetry.id)).jobs[0].status, 'cancelled');
+  const preview = studioSelection({ station: '23', operation: 'preview', languages: ['fr'], previewText: '1944' })!;
+  const previewJob = await builds.enqueueStudio('c'.repeat(64), code, preview);
+  assert(previewJob);
+  await builds.dispatching(previewJob.id);
+  await builds.dispatched(previewJob.id, 46);
+  await builds.claim(previewJob.id, code, 46, 1);
+  await builds.finishStudio(previewJob.id, code, 46, 1, '{"results":[],"previews":{"fr":"fixture"}}');
+  assert.equal((await builds.enqueueStudio('c'.repeat(64), code, preview))?.id, previewJob.id);
+  const newExcerpt = await builds.enqueueStudio('c'.repeat(64), code, { ...preview, previewText: '1945' });
+  assert(newExcerpt && newExcerpt.id !== previewJob.id);
+  await builds.cancelStudio('23', newExcerpt.id);
+  time += 3_600_001;
+  assert.notEqual((await builds.enqueueStudio('c'.repeat(64), code, preview))?.id, previewJob.id);
 });
 
 test('the GitHub dispatch carries only a build identifier and uses the TESTv1 branch', async () => {

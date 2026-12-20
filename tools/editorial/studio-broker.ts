@@ -2,7 +2,7 @@ import { inspectMedia } from './media.mjs';
 import { audioRange } from './audio-range';
 import { createCloudflareMedia, readBytes } from './cloudflare-media';
 import { buildId, createCloudflareBuildJobs } from './cloudflare-build-jobs';
-import { checkedTranslation, narrationEngine, studioFailure, type StudioPlan, type StudioResult } from './studio-jobs';
+import { checkedSpeech, checkedTranslation, narrationEngine, studioFailure, studioReviewNotes, type StudioPlan, type StudioResult } from './studio-jobs';
 import type { EditorialMedia } from './releases';
 
 type Jobs = ReturnType<typeof createCloudflareBuildJobs>;
@@ -10,7 +10,7 @@ type Media = ReturnType<typeof createCloudflareMedia>;
 type Identity = { commit: string; runId: number; attempt: number };
 type Upload = { media: EditorialMedia; attempt: number; preview?: string };
 type Stored = { uploads?: Record<string, Upload>; results?: StudioResult[]; previews?: Record<string, string>; cancelled?: boolean };
-type Produced = { language: string; fields?: unknown; error?: string; durationSeconds?: number };
+type Produced = { language: string; fields?: unknown; error?: string; durationSeconds?: number; warnings?: unknown; spokenText?: unknown; mapping?: unknown };
 export const maxStudioPreviewBytes = 180_000;
 export const studioPreviewLifetime = 3_600_000;
 const reply = (value: object, status = 200) => Response.json(value, { status, headers: { 'Cache-Control': 'private, no-store' } });
@@ -58,7 +58,7 @@ export async function finishStudioResult(id: string, plan: StudioPlan, identity:
       continue;
     }
     if ('fields' in entry) {
-      const translation = checkedTranslation(value.fields, entry);
+      const translation = checkedTranslation(value.fields, entry, value.warnings);
       results.push(translation ? { language, translation } : { language, error: studioFailure('invalid-output') });
       continue;
     }
@@ -70,10 +70,18 @@ export async function finishStudioResult(id: string, plan: StudioPlan, identity:
       results.push({ language, error: studioFailure('invalid-output') });
       continue;
     }
+    const speech = value.spokenText === undefined ? undefined : checkedSpeech(entry, value.spokenText, value.mapping);
+    if (speech === null) {
+      results.push({ language, error: studioFailure('invalid-output') });
+      continue;
+    }
+    const reviewNotes = studioReviewNotes(value.warnings);
     if (preview) previews[language] = upload.preview!;
     results.push({ language, audio: { media: upload.media, baseAudioSha256: entry.baseAudioSha256,
       provenance: { sha256: upload.media.sha256, origin: 'generated', textSha256: entry.textSha256,
-        engine: narrationEngine, voice: entry.voice, speed: entry.speed, pauseMs: entry.pauseMs, gainDb: entry.gainDb, durationSeconds: duration },
+        engine: narrationEngine, voice: entry.voice, speed: entry.speed, pauseMs: entry.pauseMs, gainDb: entry.gainDb, durationSeconds: duration,
+        preferencesSha256: entry.preferencesSha256, speech },
+      ...(reviewNotes.length ? { reviewNotes } : {}),
       ...(preview ? { preview: true, privateUrl: `/api/studio-preview/${id}/${language}?station=${plan.station}` } : {}) } });
   }
   // The stored payload is separate from preview bytes sent to the authenticated player.

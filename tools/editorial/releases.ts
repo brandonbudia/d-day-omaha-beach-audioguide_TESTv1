@@ -19,6 +19,8 @@ export type EditorialMedia = {
   credit: string;
 };
 export type StudioVoice = { id: string; speed: number; pauseMs?: number; gainDb?: number };
+export type StudioPronunciation = { term: string; spoken: string };
+export type StudioSpeech = { spokenText: string; edits: { start: number; end: number; spoken: string }[] };
 export type StudioAudio = {
   sha256: string;
   origin: 'generated' | 'edited' | 'imported';
@@ -30,19 +32,24 @@ export type StudioAudio = {
   pauseMs?: number;
   gainDb?: number;
   durationSeconds?: number;
+  preferencesSha256?: string;
+  speech?: StudioSpeech;
 };
 export type StudioGlossary = {
   term: string;
   preserve: boolean;
   translations?: ByLanguage<string>;
   pronunciations?: ByLanguage<string>;
+  variants?: ByLanguage<string[]>;
 };
-type StudioNarration = { text: string; status: 'draft' | 'review' | 'validated'; origin: StudioOrigin; sourceSha256?: string };
+type StudioNarration = { text: string; status: 'draft' | 'review' | 'validated'; origin: StudioOrigin; sourceSha256?: string; glossarySha256?: string };
 type StudioStation = {
   narrations?: ByLanguage<StudioNarration>;
-  translationSources?: ByLanguage<Partial<Record<'title' | 'subtitle' | 'description' | 'sector', { sourceSha256: string; origin: StudioOrigin }>>>;
+  translationSources?: ByLanguage<Partial<Record<'title' | 'subtitle' | 'description' | 'sector', { sourceSha256: string; origin: StudioOrigin; glossarySha256?: string }>>>;
   audio?: ByLanguage<StudioAudio>;
   audioHistory?: ByLanguage<{ media: EditorialMedia; provenance?: StudioAudio }[]>;
+  pronunciations?: ByLanguage<StudioPronunciation[]>;
+  voices?: ByLanguage<StudioVoice>;
 };
 export interface EditorialDraft {
   version: number;

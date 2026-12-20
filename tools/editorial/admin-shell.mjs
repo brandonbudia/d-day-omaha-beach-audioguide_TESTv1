@@ -192,6 +192,11 @@ export function setupAdminShell({ state, selectStation, report, selectLanguage, 
     routePages.get(name).append(panel);
     panel.querySelector(':scope > summary').hidden = true;
   }
+  const voiceProfiles = node('section', 'admin-card');
+  voiceProfiles.append(node('h3', '', 'Profils vocaux du musée'), node('p', 'muted', 'Ces préférences s’appliquent aux stations sans profil personnalisé. Ouvrez la langue à régler et enregistrez le profil du musée dans les réglages de génération.'));
+  const profileList = node('ul');
+  voiceProfiles.append(profileList);
+  routePages.get('museum').append(voiceProfiles);
   const transfer = node('div', 'admin-card admin-transfer');
   transfer.append(node('h3', '', 'Brouillon et fichiers JSON'), node('p', 'muted', 'Le fichier JSON contient le brouillon. Une sauvegarde complète de travail inclut aussi les médias proposés.'));
   const actions = node('div', 'transfer');
@@ -354,6 +359,14 @@ export function setupAdminShell({ state, selectStation, report, selectLanguage, 
     if (!view.draft) return;
     const { draft, baseline, catalog, studio } = view;
     const active = draft.stations.filter(station => !station.archived);
+    const profileStation = active.find(station => station.id === view.selected) ?? active[0];
+    profileList.replaceChildren(...LANGUAGES.map(language => {
+      const profile = draft.studio?.voices?.[language];
+      const item = node('li');
+      const label = `${names.of(language)} · ${profile?.id ?? 'F1'} · ${profile?.speed ?? 1}×`;
+      item.append(profileStation ? link(label, stationHref(profileStation.id, 'audio', { lang: language }), 'admin-text-link') : node('span', '', label));
+      return item;
+    }));
     const changes = summarizeDraft(draft, catalog);
     const facts = active.map(station => ({ station, ...stationFacts(station, baseline.get(station.id)) }));
     const readyTracks = facts.reduce((total, fact) => total + fact.audioCount, 0);

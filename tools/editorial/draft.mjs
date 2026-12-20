@@ -4,6 +4,7 @@ export const STATION_FIELDS = { title: 180, subtitle: 400, description: 4000, se
 export const STUDIO_NARRATION_LIMIT = 12_000;
 export const STUDIO_GLOSSARY_LIMIT = 60;
 export const STUDIO_AUDIO_HISTORY_LIMIT = 3;
+export const STUDIO_SPOKEN_LIMIT = 24_000;
 export const STUDIO_TRANSLATION_FIELDS = [...Object.keys(STATION_FIELDS), 'narration'];
 export const MUSEUM_IMAGE_LIMIT = 5 * 1024 ** 2;
 export const MUSEUM_FIELDS = {
@@ -148,8 +149,14 @@ function validateStudioSettings(input) {
       const languageText = (values) => studioRecord(values, LANGUAGES, (value) => text(value, 160, 'Terme ou prononciation', true).trim());
       const translations = languageText(entry.translations);
       const pronunciations = languageText(entry.pronunciations);
+      const variants = studioRecord(entry.variants, LANGUAGES, (items) => {
+        if (!Array.isArray(items) || items.length > 5) studioError('variantes du glossaire');
+        const values = items.map(item => text(item, 100, 'Variante du glossaire', true).trim());
+        if (new Set(values.map(value => value.toLocaleLowerCase('fr'))).size !== values.length) studioError('variante du glossaire en double');
+        return values.length ? values : undefined;
+      });
       return { term, preserve: entry.preserve,
-        ...(translations ? { translations } : {}), ...(pronunciations ? { pronunciations } : {}) };
+        ...(translations ? { translations } : {}), ...(pronunciations ? { pronunciations } : {}), ...(variants ? { variants } : {}) };
     });
     return entries.length ? entries : undefined;
   });
@@ -161,7 +168,8 @@ function validateStudioNarration(value, language) {
   if (language === 'fr' && (value.sourceSha256 !== undefined || value.origin === 'generated')) studioError('narration originale');
   if (value.origin === 'generated' && value.sourceSha256 === undefined) studioError('source de traduction de la narration');
   return { text: script, status: value.status, origin: value.origin,
-    ...(value.sourceSha256 === undefined ? {} : { sourceSha256: studioSha256(value.sourceSha256, 'source de la narration') }) };
+    ...(value.sourceSha256 === undefined ? {} : { sourceSha256: studioSha256(value.sourceSha256, 'source de la narration') }),
+    ...(value.glossarySha256 === undefined ? {} : { glossarySha256: studioSha256(value.glossarySha256, 'glossaire de traduction') }) };
 }
 
 function validateStudioAudio(value, expectedSha256) {
@@ -173,21 +181,49 @@ function validateStudioAudio(value, expectedSha256) {
   if (value.voice !== undefined) checked.voice = text(value.voice, 120, 'Voix', true);
   if (value.speed !== undefined) checked.speed = studioNumber(value.speed, 0.5, 2, 'vitesse de narration');
   if (value.durationSeconds !== undefined) checked.durationSeconds = studioNumber(value.durationSeconds, 0.01, 3600, 'durée audio');
+  if (value.preferencesSha256 !== undefined) checked.preferencesSha256 = studioSha256(value.preferencesSha256, 'réglages audio');
+  if (value.speech !== undefined) {
+    const speech = value.speech;
+    if (!isRecord(speech) || !Array.isArray(speech.edits) || speech.edits.length > 600) studioError('texte prononcé');
+    let end = 0;
+    const edits = speech.edits.map(edit => {
+      if (!isRecord(edit) || !Number.isSafeInteger(edit.start) || !Number.isSafeInteger(edit.end) || edit.start < end ||
+        edit.end < edit.start || edit.end > STUDIO_NARRATION_LIMIT) studioError('correspondance texte prononcé');
+      end = edit.end;
+      return { start: edit.start, end: edit.end, spoken: text(edit.spoken, 1000, 'Mot prononcé') };
+    });
+    checked.speech = { spokenText: text(speech.spokenText, STUDIO_SPOKEN_LIMIT, 'Texte prononcé', true), edits };
+  }
   if (value.origin === 'generated' && !(checked.textSha256 && checked.engine && checked.voice && checked.durationSeconds)) studioError('provenance de la synthèse');
   return checked;
 }
 
 function validateStationStudio(station, media) {
   const audioFor = (language) => media.find((item) => item.kind === 'audio' && item.language === language);
-  return studioRecord(station.studio, ['narrations', 'translationSources', 'audio', 'audioHistory'], (value, key) => {
+  return studioRecord(station.studio, ['narrations', 'translationSources', 'audio', 'audioHistory', 'pronunciations', 'voices'], (value, key) => {
     if (key === 'narrations') return studioRecord(value, LANGUAGES, validateStudioNarration);
+    if (key === 'voices') return studioRecord(value, LANGUAGES, voiceProfile);
+    if (key === 'pronunciations') return studioRecord(value, LANGUAGES, (items) => {
+      if (!Array.isArray(items) || items.length > STUDIO_GLOSSARY_LIMIT) studioError('prononciations de la station');
+      const terms = new Set();
+      const entries = items.map(item => {
+        if (!isRecord(item)) studioError('prononciation de la station');
+        const term = text(item.term, 120, 'Terme prononcé', true).trim().normalize('NFC');
+        const key = term.toLocaleLowerCase('fr');
+        if (terms.has(key)) studioError('prononciation en double');
+        terms.add(key);
+        return { term, spoken: text(item.spoken, 160, 'Prononciation', true).trim() };
+      });
+      return entries.length ? entries : undefined;
+    });
     if (key === 'translationSources') {
       return studioRecord(value, LANGUAGES.filter((language) => language !== 'fr'), (entry, language) =>
         studioRecord(entry, Object.keys(STATION_FIELDS), (source, field) => {
           if (!isRecord(source) || !studioOrigins.includes(source.origin) || typeof station.translations?.[language]?.fields?.[field] !== 'string') {
             studioError('source de la traduction');
           }
-          return { sourceSha256: studioSha256(source.sourceSha256, 'source de la traduction'), origin: source.origin };
+          return { sourceSha256: studioSha256(source.sourceSha256, 'source de la traduction'), origin: source.origin,
+            ...(source.glossarySha256 === undefined ? {} : { glossarySha256: studioSha256(source.glossarySha256, 'glossaire de traduction') }) };
         }));
     }
     if (key === 'audio') return studioRecord(value, LANGUAGES, (entry, language) => validateStudioAudio(entry, audioFor(language)?.sha256));
@@ -224,6 +260,22 @@ export function studioTargetSha256(station, language, fields) {
     [field, field === 'narration' ? station.studio?.narrations?.[language] ?? null : [
       station.translations?.[language]?.fields?.[field] ?? null, station.translations?.[language]?.status ?? null,
     ]])));
+}
+
+export function studioVoiceProfile(draft, station, language) {
+  const profile = station.studio?.voices?.[language] ?? draft.studio?.voices?.[language];
+  return { id: profile?.id ?? 'F1', speed: profile?.speed ?? 1, pauseMs: profile?.pauseMs ?? 180, gainDb: profile?.gainDb ?? 0 };
+}
+
+export function studioAudioPreferencesSha256(draft, station, language) {
+  const dictionary = (draft.studio?.glossary ?? []).flatMap(entry => entry.pronunciations?.[language] ? [[entry.term, entry.pronunciations[language]]] : []);
+  const stationRules = (station.studio?.pronunciations?.[language] ?? []).map(({ term, spoken }) => [term, spoken]);
+  return studioTextSha256(JSON.stringify([studioVoiceProfile(draft, station, language), dictionary, stationRules]));
+}
+
+export function studioGlossarySha256(draft, language) {
+  return studioTextSha256(JSON.stringify((draft.studio?.glossary ?? []).map(entry =>
+    [entry.term, entry.preserve, entry.translations?.[language] ?? null, entry.variants?.[language] ?? []])));
 }
 
 export function replaceStudioAudio(station, language, proposal, provenance) {
@@ -382,6 +434,8 @@ export function duplicateStation(draft, sourceId, { copyMedia = true } = {}) {
   if (source.studio?.narrations) (copy.studio ??= {}).narrations = Object.fromEntries(
     Object.entries(source.studio.narrations).map(([language, narration]) => [language, { ...narration, status: 'draft' }]));
   if (source.studio?.translationSources) (copy.studio ??= {}).translationSources = structuredClone(source.studio.translationSources);
+  if (source.studio?.voices) (copy.studio ??= {}).voices = structuredClone(source.studio.voices);
+  if (source.studio?.pronunciations) (copy.studio ??= {}).pronunciations = structuredClone(source.studio.pronunciations);
   if (copyMedia) {
     copy.media = structuredClone(source.media);
     if (source.studio?.audio) (copy.studio ??= {}).audio = structuredClone(source.studio.audio);

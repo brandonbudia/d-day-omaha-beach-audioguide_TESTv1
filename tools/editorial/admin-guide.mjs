@@ -120,7 +120,7 @@ const categories = [
         paragraphs: [
           'Sélectionnez la langue voulue. Vous pouvez modifier sa narration avec Enregistrer la narration et éditer ses champs de fiche avec Enregistrer la traduction. Le texte français de référence reste accessible pour comparaison.',
           'Les propositions automatiques arrivent au statut À vérifier. Relisez le sens historique, les dates, les lieux, les termes du musée, la grammaire et la prononciation attendue. Choisissez ensuite l’état validé du formulaire adapté au contenu.',
-          'Une traduction obsolète correspond à un texte français modifié depuis la génération ou la dernière validation. Vos corrections humaines sont protégées contre les résultats tardifs. Vérifiez le texte actuel si une proposition est devenue incompatible et relancez uniquement les langues nécessaires.',
+          'Une traduction peut devenir obsolète après une modification du français ou du glossaire depuis sa génération ou sa dernière validation. Vos corrections humaines sont protégées contre les résultats tardifs. Vérifiez le texte actuel si une proposition est devenue incompatible et relancez uniquement les langues nécessaires.',
         ],
         warning: 'L’acceptation d’une proposition prépare le travail de relecture. Faites relire et valider chaque langue par une personne compétente avant de la publier.',
         links: ['stations', 'jobs'],
@@ -136,7 +136,7 @@ const categories = [
         paragraphs: [
           'Sélectionnez la langue et vérifiez que le texte destiné à être prononcé est enregistré. Choisissez une voix disponible. Le moteur actuel propose les profils F1 et M1.',
           'La vitesse autorisée pour la synthèse s’étend de 0,8 à 1,3. La pause entre les passages va de 80 à 600 ms. Le volume se règle de −4 à +4 dB dans la limite de la marge de crête.',
-          'Tester un extrait génère une courte préécoute du début du texte. Écoutez le résultat et ajustez les paramètres. Enregistrer cette voix par défaut mémorise le profil de la langue pour les futures générations groupées.',
+          'Tester un extrait génère une courte préécoute. Vous pouvez copier un passage précis de la narration enregistrée (100 caractères). Enregistrer le profil du musée mémorise les préférences pour la langue ; Enregistrer le profil de cette station crée une exception. Les générations groupées respectent ces profils.',
         ],
         links: ['stations', 'jobs'],
       },
@@ -155,10 +155,10 @@ const categories = [
       {
         title: 'Corriger la prononciation et importer un fichier personnel',
         paragraphs: [
-          'Le Glossaire du musée permet de renseigner un nom ou une expression, une langue, une traduction préférée et une prononciation à transmettre à la voix de synthèse. Enregistrer le terme conserve le réglage pour les prochains travaux.',
-          'Si une date est mal prononcée, vous pouvez par exemple indiquer une variante de prononciation et conserver le terme historique dans le texte de référence. Testez-la à l’écoute avec une nouvelle préécoute.',
+          'Le Glossaire du musée permet de renseigner un nom ou une expression, une langue, une traduction préférée, des variantes acceptées et une prononciation. Enregistrer le terme conserve le réglage pour les prochains travaux.',
+          'Dans Prononciations de cette station, saisissez par exemple « 1944 = mille neuf cent quarante-quatre ». Une correction locale prime sur le glossaire dans la langue sélectionnée. Le texte éditorial reste intact. Testez la correction dans un extrait puis consultez le texte effectivement prononcé.',
           'Pour utiliser votre propre enregistrement, sélectionnez la langue dans le studio et choisissez Importer un MP3. Joignez le fichier et son crédit avec Vérifier et joindre. Contrôlez ensuite la lecture de la nouvelle piste et sa synchronisation.',
-          'La génération de synthèse complète accepte jusqu’à 600 secondes et 12 Mio. Les préécoutes utilisent les 100 premiers caractères et expirent après une heure.',
+          'La génération de synthèse complète accepte jusqu’à 600 secondes et 12 Mio. Les préécoutes utilisent jusqu’à 100 caractères et expirent après une heure. Une préécoute identique disponible peut être réutilisée.',
         ],
         links: ['stations'],
       },
@@ -177,7 +177,7 @@ const categories = [
           'Examinez les propositions et utilisez Utiliser les temps proposés dans le brouillon pour reprendre les repères.',
           'Enregistrez la transcription et conservez l’état À vérifier tant que sa lecture n’a pas été entièrement contrôlée.',
         ],
-        paragraphs: ['L’analyse propose des repères par mot pour le français et l’anglais, et par phrase pour les cinq autres langues. Le traitement actuel accepte les MP3 proposés d’au plus trois minutes, 12 Mio, et jusqu’à 3 600 octets et 900 mots de texte de référence.'],
+        paragraphs: ['L’analyse propose des repères par mot pour le français et l’anglais, et par phrase pour les cinq autres langues. Quand une date ou une prononciation transforme un mot visible en plusieurs mots prononcés, seuls les repères observés sont regroupés ; les correspondances incertaines restent à vérifier. Le traitement actuel accepte les MP3 proposés d’au plus trois minutes, 12 Mio, et jusqu’à 3 600 octets et 900 mots de texte de référence.'],
         links: ['stations', 'jobs'],
       },
       {

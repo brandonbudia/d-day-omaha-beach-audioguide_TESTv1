@@ -27,12 +27,14 @@ const studioJobs = new Map();
 const alignmentJobs = new Map();
 
 const studio = setupStudioEditor({
-  getContext: language => ({ station: getStation(), draft, studioCapabilities: { translate: true }, language }),
-  mutate() { throw new Error('Unexpected mutation'); },
+  getContext: language => ({ station: getStation(), draft, studioCapabilities: { translate: true,
+    voices: { fr: [{ id: 'F1', minSpeed: 0.8, maxSpeed: 1.3 }, { id: 'M1', minSpeed: 0.8, maxSpeed: 1.3 }] } }, language }),
+  mutate(change) { change(draft, getStation()); },
   openTimings() {},
   importAudio() {},
   startJob(options) {
     data.studioPosts++;
+    data.lastStudio = options;
     return new Promise(resolve => {
       releaseStudio = () => {
         const job = { id: 'studio-' + options.station, status: 'ready', results: [] };
@@ -89,7 +91,7 @@ const changeTranslation = title => {
   alignment.refresh();
 };
 select('23');
-window.fixture = { data, select, studio, alignment, releaseStudio: () => releaseStudio(),
+window.fixture = { data, draft, select, studio, alignment, releaseStudio: () => releaseStudio(),
   releaseAlignment: () => releaseAlignment(), releaseCancel: () => releaseCancel(), changeTranslation };
 `;
 
@@ -203,6 +205,29 @@ test('job controls lock immediately, survive station switches and reopen an exac
       window.fixture.changeTranslation('Autre texte');
     });
     assert.equal(await tab.evaluate(() => document.querySelector('#translation-fields [name=title]').value), 'Texte humain en cours');
+    await tab.evaluate(() => {
+      document.querySelector('#narration-studio').open = true;
+      const rule = document.querySelector('#studio-pronunciation-rules');
+      rule.value = 'française = fran-sèze';
+      rule.dispatchEvent(new Event('input'));
+      document.querySelector('#studio-pronunciation-form').dispatchEvent(new Event('submit', { cancelable: true }));
+    });
+    await tab.waitFor(() => window.fixture.draft.stations.find(item => item.id === '24').studio.pronunciations?.fr?.length === 1);
+    await tab.evaluate(() => {
+      document.querySelector('#studio-voice').value = 'M1';
+      document.querySelector('#studio-station-voice').click();
+    });
+    await tab.waitFor(() => window.fixture.draft.stations.find(item => item.id === '24').studio.voices?.fr?.id === 'M1');
+    assert.equal(await tab.evaluate(() => window.fixture.draft.stations.find(item => item.id === '23').studio.voices), undefined);
+    await tab.waitFor(() => !document.querySelector('#studio-preview-voice').disabled);
+    await tab.evaluate(() => {
+      document.querySelector('#studio-preview-text').value = 'française';
+      document.querySelector('#studio-preview-voice').click();
+    });
+    await tab.waitFor(() => window.fixture.data.lastStudio?.operation === 'preview');
+    assert.equal(await tab.evaluate(() => window.fixture.data.lastStudio.previewText), 'française');
+    assert.equal(await tab.evaluate(() => window.fixture.data.lastStudio.voice.id), 'M1');
+    await tab.evaluate(() => window.fixture.releaseStudio());
   } finally {
     try { await browser?.close(); }
     finally {

@@ -153,6 +153,16 @@ export function createCloudflareBuildJobs(database: DraftDatabase, now = Date.no
         .first<EditorialBuild & { alignment_input: string; alignment_result: string | null }>();
     },
     async enqueueStudio(revision: string, commit: string, input: StudioSelection, requestId?: string) {
+      if (input.operation === 'preview') {
+        const previous = await findRequest(requestId, revision, input);
+        if (previous) return previous.matches ? previous.job : null;
+        const reusable = await database.prepare(`SELECT ${columns} FROM editorial_build
+          WHERE revision = ? AND code_sha = ? AND alignment_input = ? AND status = 'ready'
+          AND updated_at > ? AND json_extract(alignment_result, '$.previews') IS NOT NULL
+          AND EXISTS (SELECT 1 FROM editorial_draft WHERE slot = 1 AND revision = ?)
+          ORDER BY updated_at DESC LIMIT 1`).bind(revision, commit, JSON.stringify(input), now() - 3_600_000, revision).first<EditorialBuild>();
+        if (reusable) return reusable;
+      }
       return (await enqueueJob(revision, commit, input, requestId))?.job ?? null;
     },
     cancelStudio(station: string, id: string) {

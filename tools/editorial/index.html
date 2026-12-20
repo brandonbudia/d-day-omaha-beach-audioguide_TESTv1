@@ -353,8 +353,12 @@
                 <label>Vitesse de narration<input id="studio-speed" type="number" min="0.5" max="2" step="0.05" value="1" inputmode="decimal"></label>
                 <label>Pause entre les passages (ms)<input id="studio-pause" type="number" min="80" max="600" step="1" value="180" inputmode="numeric" required></label>
                 <label>Volume de la piste (dB)<input id="studio-gain" type="number" min="-4" max="4" step="0.5" value="0" inputmode="decimal" required></label>
+                <label>Extrait à tester (facultatif)<textarea id="studio-preview-text" maxlength="100" rows="2" placeholder="Copiez jusqu’à 100 caractères de la narration enregistrée. Par défaut : son début."></textarea></label>
                 <button type="button" id="studio-preview-voice">Tester un extrait</button>
-                <button type="button" id="studio-default-voice">Enregistrer cette voix par défaut</button>
+                <button type="button" id="studio-default-voice">Enregistrer le profil du musée</button>
+                <button type="button" id="studio-station-voice">Enregistrer le profil de cette station</button>
+                <button type="button" id="studio-reset-station-voice" hidden>Utiliser le profil du musée</button>
+                <p id="studio-voice-scope" class="muted"></p>
               </div>
             </details>
             <p id="studio-job-status" role="status" class="muted"></p>
@@ -364,6 +368,10 @@
           <section aria-labelledby="studio-audio-title">
             <h3 id="studio-audio-title">Écouter et comparer</h3>
             <p id="studio-audio-note" class="muted"></p>
+            <details id="studio-current-speech" hidden>
+              <summary>Texte réellement prononcé par la piste générée</summary>
+              <p id="studio-current-spoken" class="language-reference"></p>
+            </details>
             <audio id="studio-audio" controls preload="metadata" aria-label="Piste actuelle" hidden></audio>
             <p id="studio-audio-time" class="muted"></p>
             <label id="studio-passage-label" for="studio-passage" hidden>Repère associé à la piste</label>
@@ -380,6 +388,14 @@
             </details>
           </section>
 
+          <details id="studio-pronunciations">
+            <summary>Prononciations de cette station</summary>
+            <form id="studio-pronunciation-form">
+              <p class="muted">Pour la langue sélectionnée. Saisissez une correction par ligne sous la forme « terme = prononciation ». Elle prime sur le glossaire du musée et préserve le texte affiché.</p>
+              <label>Corrections locales<textarea id="studio-pronunciation-rules" rows="4" maxlength="17400" placeholder="1944 = mille neuf cent quarante-quatre"></textarea></label>
+              <div class="form-actions"><button type="submit">Enregistrer les prononciations</button></div>
+            </form>
+          </details>
           <details id="studio-glossary">
             <summary>Glossaire du musée</summary>
             <form id="studio-glossary-form">
@@ -389,6 +405,7 @@
                 <label>Langue du réglage<select id="studio-glossary-language"></select></label>
                 <label>Traduction préférée<input id="studio-glossary-translation" maxlength="160"></label>
                 <label>Prononciation à transmettre<input id="studio-glossary-pronunciation" maxlength="160"></label>
+                <label>Variantes acceptées (une par ligne)<textarea id="studio-glossary-variants" rows="3" maxlength="504"></textarea></label>
               </div>
               <div class="studio-options"><label><input id="studio-glossary-preserve" type="checkbox"> Conserver le terme original dans les traductions</label></div>
               <div class="form-actions">
