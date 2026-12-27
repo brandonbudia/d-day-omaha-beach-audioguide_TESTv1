@@ -4,7 +4,7 @@ export const visitorContentTypes = new Map(Object.entries({ '.html': 'text/html;
 
 export const visitorAssetConfiguration = {
   not_found_handling: 'single-page-application', run_worker_first: ['/audio/*'],
-  _headers: `https://:candidate-dday-audioguide-testv1.brandonbudia19.workers.dev/*
+  _headers: `https://:candidate-dday-audioguide-testv1.omaha-beach.workers.dev/*
   Cache-Control: private, no-store
   Content-Security-Policy: worker-src 'none'; frame-ancestors 'none'
   X-Robots-Tag: noindex, nofollow

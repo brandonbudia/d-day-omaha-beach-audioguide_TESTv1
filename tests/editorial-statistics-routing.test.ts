@@ -4,7 +4,7 @@ import visitor from '../tools/editorial/cloudflare-visitor';
 import { visitorAssetsWithStatistics, statisticsCollectorBinding } from '../tools/editorial/visitor-assets';
 
 test('only the public statistics route can invoke the isolated collector; previews remain unmeasured', async () => {
-  const site = 'dday-audioguide-testv1.brandonbudia19.workers.dev';
+  const site = 'dday-audioguide-testv1.omaha-beach.workers.dev';
   const seen: string[] = [];
   const env = {
     ASSETS: { fetch: async () => new Response('asset') },

@@ -6,7 +6,7 @@ import { editorialCatalog } from '../tools/editorial/catalogue';
 import workshop from '../tools/editorial/cloudflare-workshop';
 import { addStation, createDraft } from '../tools/editorial/draft.mjs';
 
-const origin = 'https://dday-editorial-testv1.brandonbudia19.workers.dev';
+const origin = 'https://dday-editorial-testv1.omaha-beach.workers.dev';
 const session = (email: string) => ({ access: { getIdentity: async () => ({ email }) } });
 const alice = session('first@example.test');
 const bob = session('second@example.test');

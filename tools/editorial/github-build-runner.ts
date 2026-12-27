@@ -239,7 +239,7 @@ async function runCandidate(draft: EditorialDraft, workspace: string) {
   const output = join(workspace, 'visitor');
   const media = new Map<string, string>();
   process.env.VITE_EDITORIAL_AUTH_READY = 'true';
-  process.env.VITE_EDITORIAL_SIGN_IN_URL = 'https://dday-editorial-testv1.brandonbudia19.workers.dev/connexion';
+  process.env.VITE_EDITORIAL_SIGN_IN_URL = 'https://dday-editorial-testv1.omaha-beach.workers.dev/connexion';
   phase = 'media';
   for (const { sha256, bytes } of draftMedia(draft)) {
     if (!/^[a-f0-9]{64}$/.test(sha256)) throw new Error('Invalid media checksum');

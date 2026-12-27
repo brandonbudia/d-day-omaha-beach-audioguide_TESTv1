@@ -1,4 +1,4 @@
-const origin = 'https://dday-editorial-builder-testv1.brandonbudia19.workers.dev';
+const origin = 'https://dday-editorial-builder-testv1.omaha-beach.workers.dev';
 
 export default {
   async fetch(request, env) {

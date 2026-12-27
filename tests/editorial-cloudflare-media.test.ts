@@ -6,7 +6,7 @@ import test from 'node:test';
 import { PNG } from 'pngjs';
 import workshop from '../tools/editorial/cloudflare-workshop';
 
-const origin = 'https://dday-editorial-testv1.brandonbudia19.workers.dev';
+const origin = 'https://dday-editorial-testv1.omaha-beach.workers.dev';
 const session = { access: { getIdentity: async () => ({ email: 'admin@example.test' }) } };
 
 test('private uploads need a trusted session and origin, and retries verify and reuse one stored object', async (context) => {

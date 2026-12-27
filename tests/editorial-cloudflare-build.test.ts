@@ -200,7 +200,7 @@ test('a runner cannot read a private snapshot or submit assets without a verifie
 
 test('a candidate preview requires the TESTv1 Cloudflare Access challenge without following redirects', async () => {
   const url = versionPreviewUrl(version);
-  assert.equal(url, 'https://00000000-dday-audioguide-testv1.brandonbudia19.workers.dev/');
+  assert.equal(url, 'https://00000000-dday-audioguide-testv1.omaha-beach.workers.dev/');
   const redirectsTo = (location: string) => async (input: RequestInfo | URL, init?: RequestInit) => {
     assert.equal(String(input), url);
     assert.equal(init?.redirect, 'manual');

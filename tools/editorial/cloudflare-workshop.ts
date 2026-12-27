@@ -13,8 +13,8 @@ import { serveStatisticsAdmin, serveStatisticsPrivacy, type StatisticsDatabase }
 import { planStudioJob, studioCapabilities, studioSelection } from './studio-jobs';
 import { readStudioPreview, studioJobView } from './studio-broker';
 
-const workshopOrigin = 'https://dday-editorial-testv1.brandonbudia19.workers.dev';
-const visitorOrigin = 'https://dday-audioguide-testv1.brandonbudia19.workers.dev';
+const workshopOrigin = 'https://dday-editorial-testv1.omaha-beach.workers.dev';
+const visitorOrigin = 'https://dday-audioguide-testv1.omaha-beach.workers.dev';
 const files = new Set(['/index.html', '/editor.css', '/editor.mjs', '/draft.mjs', '/media.mjs', '/language-editor.mjs', '/backup.mjs', '/backup-editor.mjs', '/museum-editor.mjs', '/statistics-dashboard.mjs', '/studio-editor.mjs', '/admin-shell.mjs', '/admin-guide.mjs', '/admin-jobs.mjs', '/admin.css']);
 const media = new Set(editorialCatalog.stations.flatMap((station) => [
   station.imageUrl, ...station.photos.map((photo) => photo.url),
@@ -77,7 +77,7 @@ async function serve(request: Request, env: Env, context: Context) {
     return serveStatisticsAdmin(request, env.STATISTICS_DB, { requirePrivacy: true });
   }
   if (url.pathname === '/api/statistics/privacy') {
-    return serveStatisticsPrivacy(request, env.STATISTICS_DB, identity.email, 'https://dday-audioguide-testv1.brandonbudia19.workers.dev');
+    return serveStatisticsPrivacy(request, env.STATISTICS_DB, identity.email, 'https://dday-audioguide-testv1.omaha-beach.workers.dev');
   }
   const database = env.EDITORIAL_DRAFTS;
   const mediaStore = database && env.MEDIA_STORAGE_URL && env.MEDIA_STORAGE_KEY

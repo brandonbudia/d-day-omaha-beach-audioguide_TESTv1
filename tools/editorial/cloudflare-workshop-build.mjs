@@ -31,7 +31,7 @@ const contents = `
   export class StatisticsCollector extends WorkerEntrypoint {
     async fetch(request) {
       const { hostname, pathname } = new URL(request.url);
-      if (hostname !== 'dday-audioguide-testv1.brandonbudia19.workers.dev' || pathname !== '/api/statistics') {
+      if (hostname !== 'dday-audioguide-testv1.omaha-beach.workers.dev' || pathname !== '/api/statistics') {
         return new Response(null, { status: 404 });
       }
       const db = await statisticsPrivacyApproved(this.env.STATISTICS_DB) ? this.env.STATISTICS_DB : undefined;

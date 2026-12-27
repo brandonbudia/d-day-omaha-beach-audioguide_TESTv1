@@ -6,7 +6,7 @@ import { editorialCatalog } from '../tools/editorial/catalogue';
 import workshop from '../tools/editorial/cloudflare-workshop';
 import type { DraftDatabase } from '../tools/editorial/d1-draft';
 
-const origin = 'https://dday-editorial-testv1.brandonbudia19.workers.dev';
+const origin = 'https://dday-editorial-testv1.omaha-beach.workers.dev';
 const signedIn = { access: { getIdentity: async () => ({ email: 'admin@example.test' }) } };
 
 test('workshop requires the verified Access context before reading assets or APIs', async () => {
@@ -33,7 +33,7 @@ test('the normal sign-in goes to the existing editor and the protected API reuse
   assert.ok(language.published.transcript.paragraphs.length);
   const studio = await (await get('/api/studio')).json();
   assert.equal(studio.enabled, false);
-  assert.equal(studio.visitorUrl, 'https://dday-audioguide-testv1.brandonbudia19.workers.dev/');
+  assert.equal(studio.visitorUrl, 'https://dday-audioguide-testv1.omaha-beach.workers.dev/');
   assert.match(studio.cloudflareDraftScope, /^[a-f0-9]{64}$/);
   assert.doesNotMatch(JSON.stringify(studio), /admin@example\.test/);
 });
@@ -113,7 +113,7 @@ test('workshop rejects cross-origin editorial requests and shared draft writes i
 test('workshop does not follow or relay a redirect for a catalogue media request', async (context) => {
   const mediaPath = editorialCatalog.stations[0].imageUrl;
   context.mock.method(globalThis, 'fetch', async (url: URL, init: RequestInit) => {
-    assert.equal(url.href, new URL(mediaPath, 'https://dday-audioguide-testv1.brandonbudia19.workers.dev').href);
+    assert.equal(url.href, new URL(mediaPath, 'https://dday-audioguide-testv1.omaha-beach.workers.dev').href);
     assert.equal(init.redirect, 'manual');
     return new Response(null, { status: 307, headers: { Location: 'https://other.example.test/' } });
   });

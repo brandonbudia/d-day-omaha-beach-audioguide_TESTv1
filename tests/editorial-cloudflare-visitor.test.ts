@@ -4,7 +4,7 @@ import test from 'node:test';
 import visitor from '../tools/editorial/cloudflare-visitor';
 import { visitorAudioLengthBindings, type VisitorAudioLengths } from '../tools/editorial/visitor-audio-lengths';
 
-const origin = 'https://dday-audioguide-testv1.brandonbudia19.workers.dev';
+const origin = 'https://dday-audioguide-testv1.omaha-beach.workers.dev';
 const path = '/audio/fr/stop-10.mp3?v=fixture';
 const bytes = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7]);
 

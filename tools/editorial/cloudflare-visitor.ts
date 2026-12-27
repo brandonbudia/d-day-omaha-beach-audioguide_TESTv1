@@ -51,7 +51,7 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     if (path === '/api/statistics') {
-      if (url.hostname !== 'dday-audioguide-testv1.brandonbudia19.workers.dev' || !env.STATISTICS_COLLECTOR) {
+      if (url.hostname !== 'dday-audioguide-testv1.omaha-beach.workers.dev' || !env.STATISTICS_COLLECTOR) {
         return Response.json({ enabled: false, epoch: 0 }, { headers: { 'Cache-Control': 'no-store' } });
       }
       return env.STATISTICS_COLLECTOR.fetch(request);
@@ -72,7 +72,7 @@ export default {
     const size = Number(full.headers.get('Content-Length')) || visitorAudioLength(env, path) || 0;
     if (!Number.isSafeInteger(size) || size <= 0 || !['', 'identity'].includes(full.headers.get('Content-Encoding') ?? '')) return full;
     const headers = new Headers(full.headers);
-    if (/^[a-f0-9]{8}-dday-audioguide-testv1\.brandonbudia19\.workers\.dev$/.test(url.hostname)) headers.set('Cache-Control', 'private, no-store');
+    if (/^[a-f0-9]{8}-dday-audioguide-testv1\.omaha-beach\.workers\.dev$/.test(url.hostname)) headers.set('Cache-Control', 'private, no-store');
     headers.set('X-DDAY-Audio-Proxy', 'range-v1');
     headers.set('Accept-Ranges', 'bytes');
     const range = request.method === 'GET' && ifRangeMatches(request.headers.get('If-Range'), full.headers) ? audioRange(rangeHeader, size) : undefined;

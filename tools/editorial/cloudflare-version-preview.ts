@@ -1,6 +1,6 @@
 import { buildId } from './cloudflare-build-jobs';
 
-const visitorHostname = 'dday-audioguide-testv1.brandonbudia19.workers.dev';
+const visitorHostname = 'dday-audioguide-testv1.omaha-beach.workers.dev';
 const accessOrigin = 'https://soft-frost-d63d.cloudflareaccess.com';
 
 export function versionPreviewUrl(version: string) {
